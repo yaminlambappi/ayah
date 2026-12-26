@@ -1,0 +1,1156 @@
+"""Autonomous Cinematic Production Studio UI built with Gradio for Ayah Studio."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import gradio as gr
+
+from ayah.config import WORKSPACE_ROOT, Settings, get_settings
+from ayah.persistence.database import check_database_health, session_scope
+from ayah.persistence.repositories import (
+    AssetRepository,
+    BudgetRepository,
+    ProductionRepository,
+)
+from ayah.pipeline import ProductionOrchestrator
+from ayah.providers.registry import ModelRegistry
+from ayah.providers.storage import CloudStorageManager
+from ayah.ui_components import (
+    ARABIC_SCRIPT_CHOICES,
+    BUDGET_PRESET_CHOICES,
+    DIRECTOR_MODE_CHOICES,
+    EXPORT_PLATFORM_CHOICES,
+    GENERAL_AUDIO_CHOICES,
+    GENERAL_CATEGORY_CHOICES,
+    GENERAL_DURATION_CHOICES,
+    GENERAL_STYLE_CHOICES,
+    OUTPUT_FORMAT_CHOICES,
+    PRODUCTION_TYPE_CHOICES,
+    QUALITY_PRESET_CHOICES,
+    STUDIO_CSS,
+    TRANSLATION_LANGUAGE_CHOICES,
+    VERSE_SCOPE_CHOICES,
+    get_ayah_dropdown_choices,
+    get_production_selector_choices,
+    get_reciter_dropdown_choices,
+    get_surah_dropdown_choices,
+    load_asset_galleries,
+    render_dashboard_overview_html,
+    render_hero_banner_html,
+    render_plan_preview_html,
+    render_publishing_cards_html,
+    render_settings_cards_html,
+    render_status_banner_html,
+    render_step_banner_html,
+    render_workspace_status_html,
+)
+
+logger = logging.getLogger("ayah.dashboard")
+
+
+def _resolve_creation_params(
+    mode: str,
+    surah_num: int,
+    verse_scope: str,
+    ayah_start: int,
+    ayah_end: int,
+    reciter: str,
+    arabic_script: str,
+    translations: list[str],
+    gen_idea: str,
+    gen_category: str,
+    gen_style: str,
+    gen_duration: float,
+    gen_audio: str,
+    director_mode: str,
+    custom_direction: str,
+    quality_preset: str,
+    output_format: str,
+    budget_preset: str,
+    custom_budget: float,
+) -> dict[str, Any]:
+    sub_langs: list[str] = []
+    if arabic_script != "ar_off":
+        sub_langs.append("ar")
+    for t_code in translations or []:
+        if t_code in ("en", "bn") and t_code not in sub_langs:
+            sub_langs.append(t_code)
+    if not sub_langs:
+        sub_langs = ["ar"]
+
+    if verse_scope == "complete":
+        a_start, a_end = None, None
+    else:
+        a_start = int(ayah_start or 1)
+        a_end = int(ayah_end or a_start)
+
+    aspect_ratio = "9:16" if output_format == "9:16_master" else "16:9"
+    auto_exports = ["all"] if output_format == "multi_bundle" else None
+    budget_val = float(custom_budget or 25.0) if budget_preset == "custom" else float(budget_preset or 25.0)
+    instructions = (custom_direction or "").strip() if director_mode == "guided" else ""
+
+    return {
+        "mode": mode or "quran",
+        "surah_number": int(surah_num or 1),
+        "ayah_start": a_start,
+        "ayah_end": a_end,
+        "reciter_id": reciter or "ar.alafasy",
+        "subtitle_languages": sub_langs,
+        "prompt": instructions if mode == "quran" else (gen_idea or "").strip(),
+        "user_instructions": instructions,
+        "category": gen_category or "",
+        "visual_style": gen_style or "",
+        "duration_seconds": float(gen_duration or 16.0),
+        "audio_mode": gen_audio or "ambient",
+        "quality_mode": quality_preset or "auto",
+        "target_aspect_ratio": aspect_ratio,
+        "max_budget_usd": budget_val,
+        "auto_export_formats": auto_exports,
+    }
+
+
+
+def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
+    """Creates the 6-module user-friendly autonomous cinematic production studio."""
+    cfg = settings or get_settings()
+    orchestrator = ProductionOrchestrator(cfg)
+
+    def load_overview() -> tuple[str, list[list[Any]]]:
+        db_h = check_database_health(cfg)
+        gcs_h = CloudStorageManager(cfg).verify_storage_access()
+        rows: list[list[Any]] = []
+        runs_list: list[Any] = []
+        daily_spend = 0.0
+        asset_cnt = 0
+        try:
+            with session_scope(cfg) as session:
+                runs_list = ProductionRepository(session).list_productions(limit=25)
+                daily_spend = BudgetRepository(session).get_daily_spend_and_active_reservations()
+                asset_cnt = len(AssetRepository(session).list_assets(approved_only=True, limit=500))
+                for r in runs_list:
+                    mode_lbl = "🕌 Quran Tadabbur" if r.production_mode == "quran" else "🎬 General Cinema"
+                    q_lbl = f"{r.quality_score * 100:.1f}%" if r.quality_score else "In Progress"
+                    cost_lbl = f"${r.actual_cost_usd:.2f}" if r.actual_cost_usd > 0 else f"${r.estimated_cost_usd:.2f} (Est.)"
+                    rows.append(
+                        [
+                            r.title,
+                            mode_lbl,
+                            r.state.replace("_", " ").title(),
+                            f"{r.total_duration_seconds:.1f}s" if r.total_duration_seconds else "Planned",
+                            cost_lbl,
+                            q_lbl,
+                            r.human_review_status.replace("_", " ").title(),
+                        ]
+                    )
+        except Exception as exc:
+            logger.warning("Overview query warning: %s", exc)
+
+        overview_html = render_dashboard_overview_html(
+            runs=runs_list,
+            daily_spend=daily_spend,
+            max_daily=cfg.MAX_DAILY_COST_USD,
+            max_prod=cfg.MAX_PRODUCTION_COST_USD,
+            asset_count=asset_cnt,
+            db_ok=bool(db_h.get("ok")),
+            gcs_ok=bool(gcs_h.get("ok")),
+        )
+        return overview_html, rows
+
+    def on_mode_change(mode: str) -> tuple[Any, Any]:
+        return gr.update(visible=(mode == "quran")), gr.update(visible=(mode == "general"))
+
+    def on_surah_change(surah_num: int) -> tuple[Any, Any]:
+        choices, total = get_ayah_dropdown_choices(orchestrator, int(surah_num or 1), min_ayah=1)
+        return (
+            gr.update(choices=choices, value=1),
+            gr.update(choices=choices, value=total),
+        )
+
+    def on_verse_scope_change(scope: str) -> Any:
+        return gr.update(visible=(scope == "range"))
+
+    def on_ayah_start_change(surah_num: int, ayah_start: int, ayah_end: int) -> Any:
+        s_val = int(ayah_start or 1)
+        end_choices, total = get_ayah_dropdown_choices(orchestrator, int(surah_num or 1), min_ayah=s_val)
+        clamped_end = max(s_val, min(int(ayah_end or total), total))
+        return gr.update(choices=end_choices, value=clamped_end)
+
+    def on_director_mode_change(dir_mode: str) -> Any:
+        return gr.update(visible=(dir_mode == "guided"))
+
+    def on_budget_preset_change(preset: str) -> Any:
+        return gr.update(visible=(preset == "custom"))
+
+
+    def handle_preview_plan(
+        mode: str,
+        surah_num: int,
+        verse_scope: str,
+        ayah_start: int,
+        ayah_end: int,
+        reciter: str,
+        arabic_script: str,
+        translations: list[str],
+        gen_idea: str,
+        gen_category: str,
+        gen_style: str,
+        gen_duration: float,
+        gen_audio: str,
+        director_mode: str,
+        custom_direction: str,
+        quality_preset: str,
+        output_format: str,
+        budget_preset: str,
+        custom_budget: float,
+    ) -> str:
+        try:
+            p = _resolve_creation_params(
+                mode,
+                surah_num,
+                verse_scope,
+                ayah_start,
+                ayah_end,
+                reciter,
+                arabic_script,
+                translations,
+                gen_idea,
+                gen_category,
+                gen_style,
+                gen_duration,
+                gen_audio,
+                director_mode,
+                custom_direction,
+                quality_preset,
+                output_format,
+                budget_preset,
+                custom_budget,
+            )
+            plan = orchestrator.preview_production_plan(
+                mode=p["mode"],
+                surah_number=p["surah_number"],
+                ayah_start=p["ayah_start"],
+                ayah_end=p["ayah_end"],
+                reciter_id=p["reciter_id"],
+                subtitle_languages=p["subtitle_languages"],
+                prompt=p["prompt"],
+                category=p["category"],
+                visual_style=p["visual_style"],
+                duration_seconds=p["duration_seconds"],
+                quality_mode=p["quality_mode"],
+                target_aspect_ratio=p["target_aspect_ratio"],
+                max_budget_usd=p["max_budget_usd"],
+                audio_mode=p["audio_mode"],
+            )
+            return render_plan_preview_html(plan)
+        except Exception as exc:
+            return render_status_banner_html("Validation Notice", str(exc), kind="error")
+
+    def handle_prepare_package(
+        mode: str,
+        surah_num: int,
+        verse_scope: str,
+        ayah_start: int,
+        ayah_end: int,
+        reciter: str,
+        arabic_script: str,
+        translations: list[str],
+        gen_idea: str,
+        gen_category: str,
+        gen_style: str,
+        gen_duration: float,
+        gen_audio: str,
+        director_mode: str,
+        custom_direction: str,
+        quality_preset: str,
+        output_format: str,
+        budget_preset: str,
+        custom_budget: float,
+    ) -> tuple[str, Any, Any]:
+        try:
+            p = _resolve_creation_params(
+                mode,
+                surah_num,
+                verse_scope,
+                ayah_start,
+                ayah_end,
+                reciter,
+                arabic_script,
+                translations,
+                gen_idea,
+                gen_category,
+                gen_style,
+                gen_duration,
+                gen_audio,
+                director_mode,
+                custom_direction,
+                quality_preset,
+                output_format,
+                budget_preset,
+                custom_budget,
+            )
+            res = orchestrator.prepare_production_package(
+                mode=p["mode"],
+                surah_number=p["surah_number"],
+                ayah_start=p["ayah_start"],
+                ayah_end=p["ayah_end"],
+                reciter_id=p["reciter_id"],
+                subtitle_languages=p["subtitle_languages"],
+                prompt=p["prompt"],
+                category=p["category"],
+                visual_style=p["visual_style"],
+                duration_seconds=p["duration_seconds"],
+                quality_mode=p["quality_mode"],
+                target_aspect_ratio=p["target_aspect_ratio"],
+                max_budget_usd=p["max_budget_usd"],
+            )
+            new_pid = res["production_id"]
+            p_choices = get_production_selector_choices(cfg)
+            banner = render_status_banner_html(
+                "Production Storyboard & Package Prepared (No Paid Video Generation)",
+                "Your Creative Brief, Production Bible, Storyboard, and Recitation Timeline have been created and saved. Open the Production Workspace tab to inspect or launch shot generation.",
+                kind="success",
+                highlights=[
+                    ("Production Status", "Awaiting Review (Package Ready)"),
+                    ("Duration", f"{float(res.get('total_recitation_duration_seconds') or res.get('total_duration_seconds') or 0):.1f}s"),
+                    ("Planned Shots", str(len(res.get("detailed_shot_plan", [])) or res.get("shot_count", "-"))),
+                    ("Saved Package", str(Path(res.get("package_path", "")).name)),
+                ],
+            )
+            return banner, gr.update(choices=p_choices, value=new_pid), gr.update(choices=p_choices)
+        except Exception as exc:
+            return (
+                render_status_banner_html("Could Not Prepare Production Package", str(exc), kind="error"),
+                gr.update(),
+                gr.update(),
+            )
+
+
+    def handle_launch_full(
+        mode: str,
+        surah_num: int,
+        verse_scope: str,
+        ayah_start: int,
+        ayah_end: int,
+        reciter: str,
+        arabic_script: str,
+        translations: list[str],
+        gen_idea: str,
+        gen_category: str,
+        gen_style: str,
+        gen_duration: float,
+        gen_audio: str,
+        director_mode: str,
+        custom_direction: str,
+        quality_preset: str,
+        output_format: str,
+        budget_preset: str,
+        custom_budget: float,
+        adv_env_audio: bool,
+        confirm_paid: bool,
+    ) -> tuple[str, Any, Any]:
+        if not confirm_paid:
+            return (
+                render_status_banner_html(
+                    "Confirmation Required Before Paid Generation",
+                    "Please check the confirmation box above ('I have reviewed the production summary and authorize Vertex AI generation within my selected budget cap') before launching paid video generation, or click '1. Preview Production Plan' / '2. Prepare Storyboard Package Only' for free.",
+                    kind="warning",
+                ),
+                gr.update(),
+                gr.update(),
+            )
+        try:
+            p = _resolve_creation_params(
+                mode,
+                surah_num,
+                verse_scope,
+                ayah_start,
+                ayah_end,
+                reciter,
+                arabic_script,
+                translations,
+                gen_idea,
+                gen_category,
+                gen_style,
+                gen_duration,
+                gen_audio,
+                director_mode,
+                custom_direction,
+                quality_preset,
+                output_format,
+                budget_preset,
+                custom_budget,
+            )
+            if p["mode"] == "quran":
+                res = orchestrator.run_quran_production(
+                    surah_number=p["surah_number"],
+                    ayah_start=p["ayah_start"],
+                    ayah_end=p["ayah_end"],
+                    reciter_id=p["reciter_id"],
+                    subtitle_languages=p["subtitle_languages"],
+                    target_aspect_ratio=p["target_aspect_ratio"],
+                    enable_environmental_audio=bool(adv_env_audio),
+                    quality_mode=p["quality_mode"],
+                    user_instructions=p["user_instructions"],
+                    max_budget_usd=p["max_budget_usd"],
+                    auto_export_formats=p["auto_export_formats"],
+                )
+            else:
+                res = orchestrator.run_general_production(
+                    prompt=p["prompt"],
+                    category=p["category"],
+                    visual_style=p["visual_style"],
+                    duration_seconds=p["duration_seconds"],
+                    target_aspect_ratio=p["target_aspect_ratio"],
+                    audio_mode=p["audio_mode"],
+                    user_instructions=p["user_instructions"],
+                    quality_mode=p["quality_mode"],
+                    max_budget_usd=p["max_budget_usd"],
+                    auto_export_formats=p["auto_export_formats"],
+                )
+
+            new_pid = res["production_id"]
+            p_choices = get_production_selector_choices(cfg)
+            st = res.get("state", "completed")
+            if st == "completed":
+                banner = render_status_banner_html(
+                    "Master Cinematic Production Completed!",
+                    "Your film has been generated, verified by the Multimodal Quality Critic, rendered with FFmpeg, and backed up to Google Cloud Storage. Switch to the Production Workspace or Publishing tab to watch and export.",
+                    kind="success",
+                    highlights=[
+                        ("Final Status", "Completed"),
+                        ("Quality Score", f"{float(res.get('quality_score') or 0) * 100:.1f}%"),
+                        ("Actual Cost", f"${float(res.get('actual_cost_usd') or 0):.2f}"),
+                        ("Master File", str(Path(res.get("final_video_path", "")).name)),
+                    ],
+                )
+            else:
+                banner = render_status_banner_html(
+                    f"Production Paused for Review ({st.replace('_', ' ').title()})",
+                    str(res.get("feasible_alternative_plan") or res.get("error") or "Open Production Workspace to review shots or resume."),
+                    kind="warning",
+                )
+            return banner, gr.update(choices=p_choices, value=new_pid), gr.update(choices=p_choices, value=new_pid)
+        except Exception as exc:
+            return (
+                render_status_banner_html("Production Launch Prevented", str(exc), kind="error"),
+                gr.update(),
+                gr.update(),
+            )
+
+    def inspect_workspace(
+        prod_id: str,
+    ) -> tuple[str, str | None, str | None, str | None, Any, str]:
+        pid = (prod_id or "").strip()
+        if not pid:
+            return (
+                render_status_banner_html("Select a Production Project", "Choose a project from the dropdown above to inspect its visual pipeline.", kind="info"),
+                None,
+                None,
+                None,
+                gr.update(choices=[], value=None),
+                "",
+            )
+        try:
+            info = orchestrator.inspect_production(pid)
+            vpath = info.get("final_video_path")
+            video_out = vpath if (vpath and Path(vpath).exists()) else None
+            cpath = info.get("contact_sheet_path") or info.get("thumbnail_path")
+            sheet_out = cpath if (cpath and Path(cpath).exists()) else None
+            apath = info.get("master_audio_path")
+            audio_out = apath if (apath and Path(apath).exists()) else None
+
+            shot_choices: list[tuple[str, int]] = []
+            for s in info.get("shots", []):
+                idx = int(s["shot_index"])
+                ayah_tag = f"Ayah {s['ayah_range']}" if s.get("ayah_range") else "Scene"
+                qa_tag = f"QA {float(s['quality_score']) * 100:.0f}%" if s.get("quality_score") else s.get("state", "")
+                shot_choices.append((f"Shot {idx} · {ayah_tag} [{qa_tag}] — {s.get('prompt', '')[:55]}", idx))
+
+            default_shot = shot_choices[0][1] if shot_choices else 1
+            return (
+                render_workspace_status_html(info),
+                video_out,
+                sheet_out,
+                audio_out,
+                gr.update(choices=shot_choices, value=default_shot),
+                "",
+            )
+        except Exception as exc:
+            return (
+                render_status_banner_html("Could Not Inspect Production", str(exc), kind="error"),
+                None,
+                None,
+                None,
+                gr.update(choices=[], value=None),
+                "",
+            )
+
+    def handle_regen_shot(
+        prod_id: str, shot_idx: int, new_prompt: str
+    ) -> tuple[str, str | None, str | None, str | None, Any, str]:
+        pid = (prod_id or "").strip()
+        if not pid or not shot_idx:
+            ws = inspect_workspace(pid)
+            return ws[0], ws[1], ws[2], ws[3], ws[4], render_status_banner_html("Select a Shot", "Please select a project and shot from the dropdown.", kind="warning")
+        try:
+            res = orchestrator.regenerate_shot(
+                pid, int(shot_idx), (new_prompt or "").strip() or None
+            )
+            ws = inspect_workspace(pid)
+            msg = render_status_banner_html(
+                f"Shot {shot_idx} Selectively Regenerated",
+                "The new clip passed technical verification and has been saved. Click 'Re-Render Master Video' above to update the stitched master MP4.",
+                kind="success" if res.get("passed") else "warning",
+            )
+            return ws[0], ws[1], ws[2], ws[3], ws[4], msg
+        except Exception as exc:
+            ws = inspect_workspace(pid)
+            return ws[0], ws[1], ws[2], ws[3], ws[4], render_status_banner_html("Shot Regeneration Error", str(exc), kind="error")
+
+    def handle_pause(prod_id: str) -> tuple[str, str]:
+        pid = (prod_id or "").strip()
+        try:
+            orchestrator.pause_production(pid)
+            info = orchestrator.inspect_production(pid)
+            return render_workspace_status_html(info), render_status_banner_html("Production Paused", "The pipeline will safely stop at the current shot boundary and preserve all checkpoints.", kind="info")
+        except Exception as exc:
+            return render_workspace_status_html(orchestrator.inspect_production(pid)) if pid else "", render_status_banner_html("Pause Notice", str(exc), kind="warning")
+
+    def handle_resume(prod_id: str) -> tuple[str, str | None, str | None, str | None, Any, str]:
+        pid = (prod_id or "").strip()
+        try:
+            orchestrator.resume_production(pid)
+            ws = inspect_workspace(pid)
+            return ws[0], ws[1], ws[2], ws[3], ws[4], render_status_banner_html("Production Resumed from Checkpoint", "Completed shots were preserved without re-billing.", kind="success")
+        except Exception as exc:
+            ws = inspect_workspace(pid)
+            return ws[0], ws[1], ws[2], ws[3], ws[4], render_status_banner_html("Resume Notice", str(exc), kind="error")
+
+    def handle_render(prod_id: str) -> tuple[str, str | None, str | None, str | None, Any, str]:
+        pid = (prod_id or "").strip()
+        try:
+            orchestrator.render_production(pid)
+            ws = inspect_workspace(pid)
+            return ws[0], ws[1], ws[2], ws[3], ws[4], render_status_banner_html("Master Video Re-Rendered", "All approved shots, subtitles, and audio have been normalized and stitched into the master MP4.", kind="success")
+        except Exception as exc:
+            ws = inspect_workspace(pid)
+            return ws[0], ws[1], ws[2], ws[3], ws[4], render_status_banner_html("Render Notice", str(exc), kind="error")
+
+
+    def handle_search_assets(
+        query: str, asset_type: str, approved_only: bool
+    ) -> tuple[str, list[tuple[str, str]], Any, str | None, Any, str | None]:
+        cards_html, img_gal, vid_choices, default_vid, aud_choices = load_asset_galleries(
+            cfg, query=query or "", asset_type=asset_type or "all", approved_only=bool(approved_only)
+        )
+        default_aud = aud_choices[0][1] if aud_choices else None
+        return (
+            cards_html,
+            img_gal,
+            gr.update(choices=vid_choices, value=default_vid),
+            default_vid,
+            gr.update(choices=aud_choices, value=default_aud),
+            default_aud,
+        )
+
+    def inspect_publishing(prod_id: str) -> tuple[str | None, str | None, str]:
+        pid = (prod_id or "").strip()
+        if not pid:
+            return None, None, render_publishing_cards_html(None)
+        try:
+            info = orchestrator.inspect_production(pid)
+            vpath = info.get("final_video_path")
+            video_out = vpath if (vpath and Path(vpath).exists()) else None
+            tpath = info.get("thumbnail_path") or info.get("contact_sheet_path")
+            thumb_out = tpath if (tpath and Path(tpath).exists()) else None
+            return video_out, thumb_out, render_publishing_cards_html(info)
+        except Exception as exc:
+            return None, None, render_status_banner_html("Publishing Selection Notice", str(exc), kind="error")
+
+    def handle_approve_and_export(
+        prod_id: str,
+        chk_text: bool,
+        chk_rec: bool,
+        chk_vis: bool,
+        notes: str,
+        platforms: list[str],
+    ) -> tuple[str, list[str]]:
+        pid = (prod_id or "").strip()
+        if not pid:
+            return render_status_banner_html("Select a Production", "Please choose a completed production from the dropdown.", kind="warning"), []
+        if not (chk_text and chk_rec and chk_vis):
+            return (
+                render_status_banner_html(
+                    "Human & Religious Review Checklist Incomplete",
+                    "Please verify all three review checkboxes (Sacred Text Accuracy, Recitation Integrity, and Visual Reverence) before approving and exporting for external platforms.",
+                    kind="warning",
+                ),
+                [],
+            )
+        try:
+            app_res = orchestrator.publisher.approve_production(
+                pid,
+                religious_approved=True,
+                technical_approved=True,
+                publish_approved=True,
+                notes=(notes or "").strip() or "Approved via Studio Review Gate",
+            )
+            selected_plats = platforms or ["youtube", "youtube_shorts"]
+            merged_exports: dict[str, Any] = {}
+            download_files: list[str] = []
+            for p_slug in selected_plats:
+                exp = orchestrator.publisher.export_production(pid, format_filter=p_slug)
+                for k, v in exp.get("exports", {}).items():
+                    merged_exports[k] = v
+                    vp = v.get("video_path")
+                    if vp and Path(vp).exists() and vp not in download_files:
+                        download_files.append(vp)
+
+            info = orchestrator.inspect_production(pid)
+            for sub_key in ("subtitle_ass_path", "subtitle_srt_path"):
+                sp = info.get(sub_key)
+                if sp and Path(sp).exists() and sp not in download_files:
+                    download_files.append(sp)
+
+            return (
+                render_publishing_cards_html(info, approval_res=app_res, export_res={"exports": merged_exports}),
+                download_files,
+            )
+        except Exception as exc:
+            return render_status_banner_html("Export Error", str(exc), kind="error"), []
+
+    def handle_publish(prod_id: str) -> str:
+        pid = (prod_id or "").strip()
+        if not pid:
+            return render_status_banner_html("Select a Production", "Please choose an approved production first.", kind="warning")
+        try:
+            pub_res = orchestrator.publisher.publish_production(pid)
+            info = orchestrator.inspect_production(pid)
+            return render_publishing_cards_html(info, publish_res=pub_res)
+        except Exception as exc:
+            return render_status_banner_html("Publishing Notice", str(exc), kind="error")
+
+    def load_settings_summary(verify_live: bool = False) -> tuple[str, list[list[Any]], str]:
+        db_h = check_database_health(cfg)
+        gcs_h = CloudStorageManager(cfg).verify_storage_access()
+        reg = ModelRegistry(cfg)
+        specs = reg.verify_all_configured_models(persist=True) if verify_live else reg.list_configured_specs()
+        cards_html = render_settings_cards_html(db_h, gcs_h, specs, cfg)
+        model_rows = [
+            [
+                s.role.replace("_", " ").title(),
+                s.model_id,
+                s.configured_location,
+                ", ".join(s.modalities),
+                str(s.max_clip_duration_seconds or "-"),
+            ]
+            for s in specs
+        ]
+        return cards_html, model_rows, json.dumps(cfg.redacted_dict(), indent=2)
+
+
+    surah_choices = get_surah_dropdown_choices(orchestrator)
+    init_ayah_choices, init_ayah_total = get_ayah_dropdown_choices(orchestrator, 112, min_ayah=1)
+    reciter_choices = get_reciter_dropdown_choices()
+    prod_choices = get_production_selector_choices(cfg)
+    default_prod_id = prod_choices[0][1] if prod_choices else "54330119-06c7-477c-86c9-a29079861688"
+
+    with gr.Blocks(title="Ayah Studio — Autonomous Cinematic Production Studio") as demo:
+        gr.HTML(f"<style>{STUDIO_CSS}</style>{render_hero_banner_html()}")
+
+        with gr.Tabs(elem_id="studio_tabs") as main_tabs:
+            with gr.Tab("1. Studio Dashboard", id="tab_dashboard"):
+                with gr.Row():
+                    qa_new_quran_btn = gr.Button("🕌 Create New Quranic Tadabbur Film", variant="primary")
+                    qa_new_general_btn = gr.Button("🎬 Create General Cinematic Film", variant="secondary")
+                    qa_open_ws_btn = gr.Button("🎞️ Open Production Workspace", variant="secondary")
+                    qa_open_pub_btn = gr.Button("🌐 Open Publishing & Exports", variant="secondary")
+                    refresh_btn = gr.Button("🔄 Refresh Studio Status", variant="secondary")
+
+                overview_cards_html = gr.HTML()
+                history_table = gr.Dataframe(
+                    headers=[
+                        "Project Title",
+                        "Mode",
+                        "Status",
+                        "Duration",
+                        "Cost / Budget",
+                        "Quality Score",
+                        "Review Status",
+                    ],
+                    label="Studio Production Ledger",
+                    interactive=False,
+                )
+
+
+            with gr.Tab("2. New Production", id="tab_new"):
+                gr.HTML(render_step_banner_html())
+
+                with gr.Group():
+                    mode_in = gr.Radio(
+                        choices=PRODUCTION_TYPE_CHOICES,
+                        value="quran",
+                        label="Step 1 · Select Production Type",
+                    )
+
+                with gr.Group(visible=True) as quran_group:
+                    gr.Markdown("### Step 2 · Select Sacred Quranic Content & Authentic Recitation")
+                    with gr.Row():
+                        surah_in = gr.Dropdown(
+                            choices=surah_choices,
+                            value=112,
+                            filterable=True,
+                            label="Search & Select Surah (All 114 Surahs · Arabic, English & Meaning)",
+                            scale=3,
+                        )
+                        verse_scope_in = gr.Radio(
+                            choices=VERSE_SCOPE_CHOICES,
+                            value="complete",
+                            label="Verse Selection Scope",
+                            scale=2,
+                        )
+                    with gr.Row(visible=False) as ayah_range_row:
+                        ayah_start_in = gr.Dropdown(
+                            choices=init_ayah_choices,
+                            value=1,
+                            label="Starting Ayah",
+                        )
+                        ayah_end_in = gr.Dropdown(
+                            choices=init_ayah_choices,
+                            value=init_ayah_total,
+                            label="Ending Ayah (Restricted to Selected Surah's Verse Count)",
+                        )
+                    with gr.Row():
+                        reciter_in = gr.Dropdown(
+                            choices=reciter_choices,
+                            value="ar.alafasy",
+                            label="Verified Quranic Reciter (Automatically Determines Video Duration)",
+                            scale=2,
+                        )
+                        arabic_script_in = gr.Radio(
+                            choices=ARABIC_SCRIPT_CHOICES,
+                            value="ar_on",
+                            label="Sacred Uthmani Arabic Display",
+                            scale=2,
+                        )
+                        translations_in = gr.CheckboxGroup(
+                            choices=TRANSLATION_LANGUAGE_CHOICES,
+                            value=["en", "bn"],
+                            label="Subtitle Translation Languages",
+                            scale=2,
+                        )
+
+                with gr.Group(visible=False) as general_group:
+                    gr.Markdown("### Step 2 · Describe Your General Cinematic Film")
+                    gen_idea_in = gr.Textbox(
+                        lines=3,
+                        label="Natural-Language Video Idea",
+                        placeholder="Describe your film concept (e.g., Golden morning mist rising over ancient cedar forests and mountain streams in the Himalayas)...",
+                        value="Golden morning sunlight breaking over misty mountain valleys, ancient cedar trees, and crystal alpine streams",
+                    )
+                    with gr.Row():
+                        gen_category_in = gr.Dropdown(
+                            choices=GENERAL_CATEGORY_CHOICES,
+                            value="Nature & Creation Wonder",
+                            label="Video Category",
+                        )
+                        gen_style_in = gr.Dropdown(
+                            choices=GENERAL_STYLE_CHOICES,
+                            value="Photorealistic IMAX Nature Cinematography",
+                            label="Visual Cinematography Style",
+                        )
+                    with gr.Row():
+                        gen_duration_in = gr.Dropdown(
+                            choices=GENERAL_DURATION_CHOICES,
+                            value=16.0,
+                            label="Film Duration & Pacing Preset",
+                        )
+                        gen_audio_in = gr.Radio(
+                            choices=GENERAL_AUDIO_CHOICES,
+                            value="ambient",
+                            label="Audio & Soundscape Preference",
+                        )
+
+
+                with gr.Group():
+                    gr.Markdown("### Step 3 · Choose Creative Direction, Quality & Budget Preset")
+                    director_mode_in = gr.Radio(
+                        choices=DIRECTOR_MODE_CHOICES,
+                        value="auto",
+                        label="AI Director Mode",
+                    )
+                    custom_direction_in = gr.Textbox(
+                        lines=2,
+                        visible=False,
+                        label="Optional Creative Direction (Visual Mood, Lighting, or Natural Motifs)",
+                        placeholder="e.g., Emphasize serene high-altitude sunrise clouds, gentle aerial camera glides, and warm golden-hour light...",
+                    )
+                    with gr.Row():
+                        quality_preset_in = gr.Dropdown(
+                            choices=QUALITY_PRESET_CHOICES,
+                            value="auto",
+                            label="Quality & Inspection Preset",
+                        )
+                        output_format_in = gr.Dropdown(
+                            choices=OUTPUT_FORMAT_CHOICES,
+                            value="16:9_master",
+                            label="Output Resolution & Aspect Ratio",
+                        )
+                        budget_preset_in = gr.Dropdown(
+                            choices=BUDGET_PRESET_CHOICES,
+                            value="25",
+                            label="Production Budget Cap Preset",
+                        )
+                    custom_budget_in = gr.Slider(
+                        minimum=3.0,
+                        maximum=250.0,
+                        step=1.0,
+                        value=25.0,
+                        visible=False,
+                        label="Custom Validated Maximum Budget (USD)",
+                    )
+
+                    with gr.Accordion("⚙️ Advanced Studio Settings (Optional — Auto-Configured by Default)", open=False):
+                        with gr.Row():
+                            adv_env_audio_chk = gr.Checkbox(
+                                value=True,
+                                label="Subordinate Natural Atmosphere Under Recitation (-16 LUFS Ducked, Zero Music)",
+                            )
+                            adv_auto_models_chk = gr.Checkbox(
+                                value=True,
+                                interactive=False,
+                                label="Automatic Vertex AI Model Routing Based on Quality & Budget (Active)",
+                            )
+
+                gr.Markdown("### Step 4 & Step 5 · Review Plan, Confirm Budget & Launch")
+                plan_preview_box = gr.HTML()
+                confirm_paid_chk = gr.Checkbox(
+                    value=False,
+                    label="✅ I have reviewed the production summary above and authorize paid Vertex AI generation within my selected budget cap.",
+                )
+                with gr.Row():
+                    preview_plan_btn = gr.Button("1. 🔍 Preview Production Plan & Cost (Free)", variant="secondary")
+                    prepare_pkg_btn = gr.Button("2. 📋 Prepare Production Package Without Paid Generation", variant="secondary")
+                    launch_full_btn = gr.Button("3. 🚀 Launch Full Production", variant="primary")
+                launch_status_box = gr.HTML()
+
+            with gr.Tab("3. Production Workspace", id="tab_workspace"):
+                with gr.Row():
+                    ws_prod_id = gr.Dropdown(
+                        choices=prod_choices,
+                        value=default_prod_id,
+                        filterable=True,
+                        label="Select Production Project",
+                        scale=3,
+                    )
+                    ws_load_btn = gr.Button("🔄 Inspect Project", variant="primary", scale=1)
+                    ws_pause_btn = gr.Button("⏸️ Pause", variant="secondary", scale=1)
+                    ws_resume_btn = gr.Button("▶️ Resume from Checkpoint", variant="secondary", scale=1)
+                    ws_render_btn = gr.Button("🎞️ Re-Render Master MP4", variant="secondary", scale=1)
+
+                ws_action_banner = gr.HTML()
+                ws_status_cards = gr.HTML()
+
+                with gr.Row():
+                    ws_video = gr.Video(label="Master Rendered Video Preview")
+                    ws_contact_sheet = gr.Image(label="Visual Inspection Contact Sheet / Thumbnail", type="filepath")
+
+                ws_audio = gr.Audio(label="Master Audio Track (Verified Recitation / Ambient Soundscape)", type="filepath")
+
+                with gr.Group():
+                    gr.Markdown("### Selective Shot Regeneration (Replace Any Individual Shot Without Re-Billing Others)")
+                    with gr.Row():
+                        regen_shot_dropdown = gr.Dropdown(
+                            choices=[],
+                            label="Select Shot from Storyboard",
+                            scale=2,
+                        )
+                        regen_prompt_in = gr.Textbox(
+                            label="Updated Visual Direction (Optional — Leave blank to use AI Director's prompt)",
+                            placeholder="Describe how you want this specific shot adjusted...",
+                            scale=3,
+                        )
+                        regen_btn = gr.Button("🔄 Regenerate Selected Shot", variant="secondary", scale=1)
+
+
+            with gr.Tab("4. Asset Library", id="tab_assets"):
+                with gr.Row():
+                    asset_q = gr.Textbox(
+                        label="Search by Visual Subject, Mood, or Scene Keyword",
+                        placeholder="e.g., sunrise, clouds, mountain river, olive valley...",
+                        scale=3,
+                    )
+                    asset_type_in = gr.Dropdown(
+                        choices=[
+                            ("All Reusable Studio Assets", "all"),
+                            ("Cinematic Video Clips (Veo 3.1)", "video_clip"),
+                            ("Reference Keyframes (Imagen)", "image"),
+                        ],
+                        value="all",
+                        label="Media Type",
+                        scale=2,
+                    )
+                    asset_app_chk = gr.Checkbox(value=True, label="Quality-Approved Only", scale=1)
+                    asset_search_btn = gr.Button("🔍 Search Library", variant="primary", scale=1)
+
+                asset_cards_html = gr.HTML()
+
+                with gr.Row():
+                    with gr.Column(scale=1):
+                        asset_vid_dropdown = gr.Dropdown(
+                            choices=[],
+                            filterable=True,
+                            label="Select Reusable Video Clip to Preview",
+                        )
+                        asset_vid_player = gr.Video(label="Library Video Clip Player")
+                    with gr.Column(scale=1):
+                        asset_img_gallery = gr.Gallery(
+                            label="Reference Keyframe Image Gallery",
+                            columns=2,
+                            height=340,
+                        )
+
+                with gr.Row():
+                    asset_audio_dropdown = gr.Dropdown(
+                        choices=[],
+                        filterable=True,
+                        label="Select Verified Quranic Recitation Recording to Audition",
+                        scale=2,
+                    )
+                    asset_audio_player = gr.Audio(
+                        label="Authentic Recitation Audio Player",
+                        type="filepath",
+                        scale=2,
+                    )
+
+
+            with gr.Tab("5. Publishing & Exports", id="tab_publishing"):
+                with gr.Row():
+                    pub_prod_id = gr.Dropdown(
+                        choices=prod_choices,
+                        value=default_prod_id,
+                        filterable=True,
+                        label="Select Production Project for Review & Multi-Platform Export",
+                        scale=3,
+                    )
+                    pub_load_btn = gr.Button("🔄 Load Project for Review", variant="secondary", scale=1)
+
+                with gr.Row():
+                    pub_video = gr.Video(label="Final Master Video Preview")
+                    pub_thumb = gr.Image(label="Master Thumbnail / Visual Contact Sheet", type="filepath")
+
+                with gr.Group():
+                    gr.Markdown("### Mandatory Human & Religious Review Gate")
+                    with gr.Row():
+                        chk_sacred_text = gr.Checkbox(
+                            value=True,
+                            label="✅ Verified Uthmani Arabic script & translation subtitles are accurate",
+                        )
+                        chk_recitation = gr.Checkbox(
+                            value=True,
+                            label="✅ Authentic human recitation is unaltered with complete verse integrity",
+                        )
+                        chk_visuals = gr.Checkbox(
+                            value=True,
+                            label="✅ Visuals are reverent, artifact-free & contain zero prohibited depictions",
+                        )
+                    pub_notes = gr.Textbox(
+                        value="Religious, audio, and visual quality verified by studio owner.",
+                        label="Review & Approval Notes",
+                    )
+                    pub_platforms_chk = gr.CheckboxGroup(
+                        choices=EXPORT_PLATFORM_CHOICES,
+                        value=["youtube", "youtube_shorts", "instagram_reels", "tiktok"],
+                        label="Select Target Export Platforms & Aspect Ratios (Verses Never Cut Mid-Ayah)",
+                    )
+                    with gr.Row():
+                        approve_export_btn = gr.Button(
+                            "1. ✅ Approve Review & Render Selected Platform Formats",
+                            variant="primary",
+                        )
+                        publish_btn = gr.Button(
+                            "2. 🌐 Generate Ready-to-Publish Distribution Packages",
+                            variant="secondary",
+                        )
+
+                pub_out_html = gr.HTML()
+                pub_files_out = gr.File(
+                    label="Download Exported Master Videos & Subtitle Tracks (.mp4, .ass, .srt)",
+                    file_count="multiple",
+                )
+
+            with gr.Tab("6. Studio Settings & Health", id="tab_settings"):
+                with gr.Row():
+                    settings_btn = gr.Button("🔄 Refresh Infrastructure & Model Registry", variant="secondary")
+                    verify_models_btn = gr.Button("⚡ Verify Live Vertex AI Endpoints", variant="primary")
+
+                settings_cards_html = gr.HTML()
+
+                with gr.Accordion("🔧 Advanced Configuration & Model Specifications (Read-Only · Secrets Masked)", open=False):
+                    models_df = gr.Dataframe(
+                        headers=["Studio Role", "Active Model ID", "Region", "Capabilities", "Max Clip (s)"],
+                        label="Configured Vertex AI Model Routing",
+                        interactive=False,
+                    )
+                    settings_code = gr.Code(
+                        label="Redacted Studio Environment Configuration",
+                        language="json",
+                    )
+
+
+        creation_inputs = [
+            mode_in,
+            surah_in,
+            verse_scope_in,
+            ayah_start_in,
+            ayah_end_in,
+            reciter_in,
+            arabic_script_in,
+            translations_in,
+            gen_idea_in,
+            gen_category_in,
+            gen_style_in,
+            gen_duration_in,
+            gen_audio_in,
+            director_mode_in,
+            custom_direction_in,
+            quality_preset_in,
+            output_format_in,
+            budget_preset_in,
+            custom_budget_in,
+        ]
+
+        refresh_btn.click(fn=load_overview, inputs=[], outputs=[overview_cards_html, history_table])
+        qa_new_quran_btn.click(
+            fn=lambda: (gr.Tabs(selected="tab_new"), "quran", gr.update(visible=True), gr.update(visible=False)),
+            inputs=[],
+            outputs=[main_tabs, mode_in, quran_group, general_group],
+        )
+        qa_new_general_btn.click(
+            fn=lambda: (gr.Tabs(selected="tab_new"), "general", gr.update(visible=False), gr.update(visible=True)),
+            inputs=[],
+            outputs=[main_tabs, mode_in, quran_group, general_group],
+        )
+        qa_open_ws_btn.click(fn=lambda: gr.Tabs(selected="tab_workspace"), inputs=[], outputs=[main_tabs])
+        qa_open_pub_btn.click(fn=lambda: gr.Tabs(selected="tab_publishing"), inputs=[], outputs=[main_tabs])
+
+        mode_in.change(fn=on_mode_change, inputs=[mode_in], outputs=[quran_group, general_group]).then(
+            fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box]
+        )
+        surah_in.change(fn=on_surah_change, inputs=[surah_in], outputs=[ayah_start_in, ayah_end_in]).then(
+            fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box]
+        )
+        verse_scope_in.change(fn=on_verse_scope_change, inputs=[verse_scope_in], outputs=[ayah_range_row]).then(
+            fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box]
+        )
+        ayah_start_in.change(
+            fn=on_ayah_start_change, inputs=[surah_in, ayah_start_in, ayah_end_in], outputs=[ayah_end_in]
+        ).then(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        ayah_end_in.change(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        reciter_in.change(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        arabic_script_in.change(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        translations_in.change(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        gen_duration_in.change(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        director_mode_in.change(fn=on_director_mode_change, inputs=[director_mode_in], outputs=[custom_direction_in])
+        quality_preset_in.change(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        output_format_in.change(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        budget_preset_in.change(fn=on_budget_preset_change, inputs=[budget_preset_in], outputs=[custom_budget_in]).then(
+            fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box]
+        )
+        custom_budget_in.release(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+
+        preview_plan_btn.click(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        prepare_pkg_btn.click(
+            fn=handle_prepare_package,
+            inputs=creation_inputs,
+            outputs=[launch_status_box, ws_prod_id, pub_prod_id],
+        )
+        launch_full_btn.click(
+            fn=handle_launch_full,
+            inputs=creation_inputs + [adv_env_audio_chk, confirm_paid_chk],
+            outputs=[launch_status_box, ws_prod_id, pub_prod_id],
+        )
+
+        ws_outputs = [ws_status_cards, ws_video, ws_contact_sheet, ws_audio, regen_shot_dropdown, ws_action_banner]
+        ws_prod_id.change(fn=inspect_workspace, inputs=[ws_prod_id], outputs=ws_outputs)
+        ws_load_btn.click(fn=inspect_workspace, inputs=[ws_prod_id], outputs=ws_outputs)
+        ws_pause_btn.click(fn=handle_pause, inputs=[ws_prod_id], outputs=[ws_status_cards, ws_action_banner])
+        ws_resume_btn.click(fn=handle_resume, inputs=[ws_prod_id], outputs=ws_outputs)
+        ws_render_btn.click(fn=handle_render, inputs=[ws_prod_id], outputs=ws_outputs)
+        regen_btn.click(
+            fn=handle_regen_shot,
+            inputs=[ws_prod_id, regen_shot_dropdown, regen_prompt_in],
+            outputs=ws_outputs,
+        )
+
+        asset_outputs = [
+            asset_cards_html,
+            asset_img_gallery,
+            asset_vid_dropdown,
+            asset_vid_player,
+            asset_audio_dropdown,
+            asset_audio_player,
+        ]
+        asset_search_btn.click(
+            fn=handle_search_assets,
+            inputs=[asset_q, asset_type_in, asset_app_chk],
+            outputs=asset_outputs,
+        )
+        asset_vid_dropdown.change(fn=lambda p: p, inputs=[asset_vid_dropdown], outputs=[asset_vid_player])
+        asset_audio_dropdown.change(fn=lambda p: p, inputs=[asset_audio_dropdown], outputs=[asset_audio_player])
+
+        pub_prod_id.change(fn=inspect_publishing, inputs=[pub_prod_id], outputs=[pub_video, pub_thumb, pub_out_html])
+        pub_load_btn.click(fn=inspect_publishing, inputs=[pub_prod_id], outputs=[pub_video, pub_thumb, pub_out_html])
+        approve_export_btn.click(
+            fn=handle_approve_and_export,
+            inputs=[pub_prod_id, chk_sacred_text, chk_recitation, chk_visuals, pub_notes, pub_platforms_chk],
+            outputs=[pub_out_html, pub_files_out],
+        )
+        publish_btn.click(fn=handle_publish, inputs=[pub_prod_id], outputs=[pub_out_html])
+
+        settings_btn.click(
+            fn=lambda: load_settings_summary(False),
+            inputs=[],
+            outputs=[settings_cards_html, models_df, settings_code],
+        )
+        verify_models_btn.click(
+            fn=lambda: load_settings_summary(True),
+            inputs=[],
+            outputs=[settings_cards_html, models_df, settings_code],
+        )
+
+        demo.load(fn=load_overview, inputs=[], outputs=[overview_cards_html, history_table])
+        demo.load(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
+        demo.load(fn=inspect_workspace, inputs=[ws_prod_id], outputs=ws_outputs)
+        demo.load(fn=handle_search_assets, inputs=[asset_q, asset_type_in, asset_app_chk], outputs=asset_outputs)
+        demo.load(fn=inspect_publishing, inputs=[pub_prod_id], outputs=[pub_video, pub_thumb, pub_out_html])
+        demo.load(
+            fn=lambda: load_settings_summary(False),
+            inputs=[],
+            outputs=[settings_cards_html, models_df, settings_code],
+        )
+
+
+    return demo
+
+
+def launch_dashboard(
+    settings: Settings | None = None,
+    host: str | None = None,
+    port: int | None = None,
+) -> None:
+    cfg = settings or get_settings()
+    app = build_dashboard_app(cfg)
+    app.launch(
+        server_name=host or cfg.HOST,
+        server_port=int(port or cfg.PORT),
+        share=bool(cfg.ENABLE_PUBLIC_ACCESS),
+        allowed_paths=[str(WORKSPACE_ROOT)],
+    )
+
+
+
