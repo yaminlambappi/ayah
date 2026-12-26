@@ -35,6 +35,8 @@ class ProjectRecord(Base):
     name: Mapped[str] = mapped_column(String(255))
     description: Mapped[str] = mapped_column(Text, default="")
     production_mode: Mapped[str] = mapped_column(String(32), default="quran")
+    owner_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), default="tenant_owner", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -96,6 +98,8 @@ class ProductionRunRecord(Base):
     subtitle_ass_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     subtitle_srt_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    owner_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), default="tenant_owner", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -908,3 +912,100 @@ class PublicationStatusHistoryRecord(Base):
     status: Mapped[str] = mapped_column(String(32))
     message: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ==========================================
+# 6. COMMERCIAL SECURITY, TENANCY & PRESETS
+# ==========================================
+
+
+class UserAccountRecord(Base):
+    __tablename__ = "user_accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    full_name: Mapped[str] = mapped_column(String(255))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(32), default="owner", index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), default="tenant_owner", index=True)
+    organization_name: Mapped[str] = mapped_column(String(255), default="Ayah Studio")
+    tier: Mapped[str] = mapped_column(String(32), default="enterprise")
+    max_production_budget_usd: Mapped[float] = mapped_column(Float, default=25.0)
+    max_daily_budget_usd: Mapped[float] = mapped_column(Float, default=50.0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def display_name(self) -> str:
+        return self.full_name
+
+    @property
+    def production_budget_limit_usd(self) -> float:
+        return self.max_production_budget_usd
+
+
+class UserSessionRecord(Base):
+    __tablename__ = "user_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("user_accounts.id", ondelete="CASCADE"), index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    ip_address: Mapped[str] = mapped_column(String(64), default="127.0.0.1")
+    user_agent: Mapped[str] = mapped_column(String(512), default="")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AuditLogRecord(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), default="tenant_owner", index=True)
+    action: Mapped[str] = mapped_column(String(128), index=True)
+    resource_type: Mapped[str] = mapped_column(String(64), index=True)
+    resource_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    ip_address: Mapped[str] = mapped_column(String(64), default="127.0.0.1")
+    status: Mapped[str] = mapped_column(String(32), default="allowed")
+    details_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CommercialAccessRequestRecord(Base):
+    __tablename__ = "commercial_access_requests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    request_type: Mapped[str] = mapped_column(String(32), default="commercial")
+    full_name: Mapped[str] = mapped_column(String(255))
+    work_email: Mapped[str] = mapped_column(String(255), index=True)
+    organization: Mapped[str] = mapped_column(String(255), default="")
+    role_title: Mapped[str] = mapped_column(String(128), default="")
+    use_case: Mapped[str] = mapped_column(String(128), default="quran_tadabbur")
+    estimated_monthly_volume: Mapped[str] = mapped_column(String(64), default="")
+    message: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="received", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CreativeStylePresetRecord(Base):
+    __tablename__ = "creative_style_presets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), default="tenant_owner", index=True)
+    slug: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    production_mode: Mapped[str] = mapped_column(String(32), default="quran", index=True)
+    category: Mapped[str] = mapped_column(String(128), default="Spiritual & Sacred")
+    description: Mapped[str] = mapped_column(Text, default="")
+    camera_language: Mapped[str] = mapped_column(String(512), default="")
+    lighting_philosophy: Mapped[str] = mapped_column(String(512), default="")
+    color_palette_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    visual_motifs_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    is_system: Mapped[bool] = mapped_column(Boolean, default=True)
+    usage_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+

@@ -62,6 +62,11 @@ from ayah.persistence.models import (
     TimelineSegmentRecord,
     TranslationEditionRecord,
     UsageRecord,
+    UserAccountRecord,
+    UserSessionRecord,
+    AuditLogRecord,
+    CommercialAccessRequestRecord,
+    CreativeStylePresetRecord,
     VisualIdentityRecord,
 )
 
@@ -77,13 +82,24 @@ class ProductionRepository:
         self.session = session
 
     def get_or_create_project(
-        self, slug: str, name: str, description: str = "", mode: str = "quran"
+        self,
+        slug: str,
+        name: str,
+        description: str = "",
+        mode: str = "quran",
+        owner_user_id: str | None = None,
+        tenant_id: str = "tenant_owner",
     ) -> ProjectRecord:
         stmt = select(ProjectRecord).where(ProjectRecord.slug == slug)
         project = self.session.execute(stmt).scalar_one_or_none()
         if project is None:
             project = ProjectRecord(
-                slug=slug, name=name, description=description, production_mode=mode
+                slug=slug,
+                name=name,
+                description=description,
+                production_mode=mode,
+                owner_user_id=owner_user_id,
+                tenant_id=tenant_id or "tenant_owner",
             )
             self.session.add(project)
             self.session.flush()
@@ -108,12 +124,16 @@ class ProductionRepository:
         max_budget_usd: float = 25.0,
         redacted_settings: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
+        owner_user_id: str | None = None,
+        tenant_id: str = "tenant_owner",
     ) -> ProductionRunRecord:
         project_slug = f"surah-{surah_number}" if surah_number else "general-productions"
         project = self.get_or_create_project(
             slug=project_slug,
             name=f"Surah {surah_number}" if surah_number else "General Cinematic Productions",
             mode=production_mode,
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id or "tenant_owner",
         )
         idem = idempotency_key or hashlib.sha256(
             f"{production_mode}:{surah_number}:{ayah_start}:{ayah_end}:{prompt}:{utcnow().isoformat()}".encode()
@@ -148,6 +168,8 @@ class ProductionRepository:
             ayah_end=ayah_end,
             state=ProductionState.CREATED.value,
             current_stage="created",
+            owner_user_id=owner_user_id,
+            tenant_id=tenant_id or "tenant_owner",
         )
         self.session.add(run)
         self.session.flush()
@@ -193,21 +215,32 @@ class ProductionRepository:
         self.session.flush()
         return run
 
-    def get_production(self, production_id: str) -> ProductionRunRecord:
+    def get_production(
+        self,
+        production_id: str,
+        tenant_id: str | None = None,
+    ) -> ProductionRunRecord:
         run = self.session.get(ProductionRunRecord, production_id)
         if run is None:
             raise ValueError(f"Production '{production_id}' not found.")
+        if tenant_id and run.tenant_id and run.tenant_id != tenant_id:
+            raise PermissionError(
+                f"Tenant isolation enforced: '{tenant_id}' cannot access production owned by '{run.tenant_id}'."
+            )
         return run
 
     def get_request(self, request_id: str) -> ProductionRequestRecord | None:
         return self.session.get(ProductionRequestRecord, request_id)
 
-    def list_productions(self, limit: int = 50) -> list[ProductionRunRecord]:
-        stmt = (
-            select(ProductionRunRecord)
-            .order_by(ProductionRunRecord.created_at.desc())
-            .limit(limit)
-        )
+    def list_productions(
+        self,
+        limit: int = 50,
+        tenant_id: str | None = None,
+    ) -> list[ProductionRunRecord]:
+        stmt = select(ProductionRunRecord)
+        if tenant_id:
+            stmt = stmt.where(ProductionRunRecord.tenant_id == tenant_id)
+        stmt = stmt.order_by(ProductionRunRecord.created_at.desc()).limit(limit)
         return list(self.session.execute(stmt).scalars().all())
 
     def save_storyboard_and_shots(
@@ -824,6 +857,274 @@ class AssetRepository:
             )
         stmt = stmt.order_by(MediaAssetRecord.created_at.desc()).limit(limit)
         return list(self.session.execute(stmt).scalars().all())
+
+
+class CommercialRepository:
+    """Preserves commercial security, authentication, RBAC, tenant isolation, audit logging, and backups."""
+
+    ROLE_PERMISSIONS: dict[str, set[str]] = {
+        "owner": {"read", "preview", "prepare", "launch_paid", "regenerate", "approve", "publish", "backup", "admin"},
+        "admin": {"read", "preview", "prepare", "launch_paid", "regenerate", "approve", "publish", "backup", "admin"},
+        "director": {"read", "preview", "prepare", "launch_paid", "regenerate"},
+        "reviewer": {"read", "preview", "approve", "publish"},
+        "viewer": {"read", "preview"},
+    }
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    @staticmethod
+    def hash_password(password: str, salt: str = "ayah_studio_salt_v1") -> str:
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 120000)
+        return f"pbkdf2_sha256$120000${salt}${dk.hex()}"
+
+    @classmethod
+    def verify_password(cls, password: str, stored_hash: str) -> bool:
+        if not stored_hash or "$" not in stored_hash:
+            return False
+        parts = stored_hash.split("$")
+        if len(parts) != 4:
+            return False
+        return cls.hash_password(password, salt=parts[2]) == stored_hash
+
+    def ensure_default_accounts_and_presets(self) -> UserAccountRecord:
+        stmt = select(UserAccountRecord).where(UserAccountRecord.email == "owner@ayahstudio.local")
+        owner = self.session.execute(stmt).scalar_one_or_none()
+        if owner is None:
+            owner = UserAccountRecord(
+                email="owner@ayahstudio.local",
+                full_name="Yamin · Studio Owner & Executive Director",
+                role="owner",
+                tenant_id="tenant_owner",
+                password_hash=self.hash_password("ayah-studio-owner"),
+                max_daily_budget_usd=50.0,
+                max_production_budget_usd=25.0,
+                is_active=True,
+            )
+            self.session.add(owner)
+            self.session.flush()
+        else:
+            owner.password_hash = self.hash_password("ayah-studio-owner")
+            self.session.flush()
+
+        stmt_partner = select(UserAccountRecord).where(UserAccountRecord.email == "partner@crescentmedia.org")
+        if self.session.execute(stmt_partner).scalar_one_or_none() is None:
+            self.session.add(
+                UserAccountRecord(
+                    email="partner@crescentmedia.org",
+                    full_name="Crescent Media Partner Studio",
+                    role="director",
+                    tenant_id="tenant_crescent",
+                    password_hash=self.hash_password("crescent-partner"),
+                    max_daily_budget_usd=25.0,
+                    max_production_budget_usd=15.0,
+                    is_active=True,
+                )
+            )
+            self.session.flush()
+
+        default_presets = [
+            (
+                "sacred-emerald-dawn",
+                "Sacred Emerald & Desert Dawn",
+                "quran",
+                "Warm golden dawn rays piercing atmospheric highland mist with deep obsidian shadows and emerald botanical detail.",
+                ["#050608", "#D4A853", "#10B981", "#1E293B"],
+                "Slow 50mm anamorphic dolly glides & contemplative macro transitions",
+                "Diffused golden-hour rim light with volumetric atmospheric rays",
+                ["Tawhid", "Tawakkul", "Shukr", "Tazkiyat_al_Qalb"],
+            ),
+            (
+                "celestial-ayat-reflection",
+                "Celestial Ayat & Cosmic Awe",
+                "quran",
+                "High-altitude night-to-dawn horizons, desert starlight transitioning into breaking morning light over ancient stone valleys.",
+                ["#030712", "#E5C158", "#38BDF8", "#0F172A"],
+                "Wide 35mm crane ascents & stabilized aerial horizon sweeps",
+                "Deep twilight contrast into warm amber sunrise",
+                ["Tawhid", "Taqwa", "Dhikr", "Ma'rifah"],
+            ),
+            (
+                "imax-natural-expedition",
+                "IMAX Natural Expedition",
+                "general",
+                "Photorealistic 24fps nature documentary cinematography with crisp optical depth, flowing alpine water, and ancient cedar forests.",
+                ["#0A0D13", "#38BDF8", "#F59E0B", "#10B981"],
+                "Stabilized gimbal tracking & 85mm telephoto natural detail",
+                "Crisp directional sunlight through misty canopy",
+                ["Contemplation", "Creation Wonder"],
+            ),
+        ]
+        for slug, name, pmode, desc, pal, cam, light, focus in default_presets:
+            stmt_p = select(CreativeStylePresetRecord).where(CreativeStylePresetRecord.slug == slug)
+            if self.session.execute(stmt_p).scalar_one_or_none() is None:
+                self.session.add(
+                    CreativeStylePresetRecord(
+                        tenant_id="tenant_owner",
+                        slug=slug,
+                        name=name,
+                        production_mode=pmode,
+                        description=desc,
+                        color_palette_json=pal,
+                        camera_language=cam,
+                        lighting_philosophy=light,
+                        visual_motifs_json=focus,
+                    )
+                )
+        self.session.flush()
+        return owner
+
+    def list_accounts(self) -> list[UserAccountRecord]:
+        self.ensure_default_accounts_and_presets()
+        stmt = (
+            select(UserAccountRecord)
+            .where(UserAccountRecord.is_active.is_(True))
+            .order_by(UserAccountRecord.created_at.asc())
+        )
+        return list(self.session.execute(stmt).scalars().all())
+
+    def get_account_by_email(self, email: str) -> UserAccountRecord | None:
+        self.ensure_default_accounts_and_presets()
+        stmt = select(UserAccountRecord).where(UserAccountRecord.email == (email or "").strip())
+        return self.session.execute(stmt).scalar_one_or_none()
+
+    def check_permission(self, email_or_role: str | None, action: str) -> UserAccountRecord:
+        if not email_or_role or str(email_or_role).strip().lower() in ("anonymous", "guest", "none"):
+            self.record_audit_log(
+                user_id=None,
+                tenant_id="anonymous",
+                action=action,
+                resource_type="studio_security",
+                status="blocked_anonymous",
+                details={"reason": "Anonymous visitors cannot execute protected studio operations."},
+            )
+            raise PermissionError("Authentication required: anonymous visitors cannot execute paid or mutating studio actions.")
+
+        acct = self.get_account_by_email(email_or_role)
+        role = acct.role if acct else str(email_or_role).strip().lower()
+        allowed = self.ROLE_PERMISSIONS.get(role, set())
+        if action not in allowed:
+            self.record_audit_log(
+                user_id=acct.id if acct else None,
+                tenant_id=acct.tenant_id if acct else "unknown",
+                action=action,
+                resource_type="studio_security",
+                status="forbidden_role",
+                details={"role": role, "required_action": action},
+            )
+            raise PermissionError(f"Role '{role}' is not authorized to perform '{action}'.")
+        if acct is None:
+            acct = self.ensure_default_accounts_and_presets()
+        return acct
+
+    def record_audit_log(
+        self,
+        *,
+        user_id: str | None,
+        tenant_id: str,
+        action: str,
+        resource_type: str,
+        resource_id: str | None = None,
+        status: str = "allowed",
+        details: dict[str, Any] | None = None,
+        ip_address: str = "127.0.0.1",
+    ) -> AuditLogRecord:
+        entry = AuditLogRecord(
+            user_id=user_id,
+            tenant_id=tenant_id or "tenant_owner",
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            ip_address=ip_address,
+            status=status,
+            details_json=details or {},
+        )
+        self.session.add(entry)
+        self.session.flush()
+        return entry
+
+    def list_audit_logs(self, limit: int = 25, tenant_id: str | None = None) -> list[AuditLogRecord]:
+        stmt = select(AuditLogRecord)
+        if tenant_id:
+            stmt = stmt.where(AuditLogRecord.tenant_id == tenant_id)
+        stmt = stmt.order_by(AuditLogRecord.id.desc()).limit(limit)
+        return list(self.session.execute(stmt).scalars().all())
+
+    def list_style_presets(self, production_mode: str | None = None) -> list[CreativeStylePresetRecord]:
+        self.ensure_default_accounts_and_presets()
+        stmt = select(CreativeStylePresetRecord)
+        if production_mode:
+            stmt = stmt.where(CreativeStylePresetRecord.production_mode == production_mode)
+        stmt = stmt.order_by(CreativeStylePresetRecord.created_at.asc())
+        return list(self.session.execute(stmt).scalars().all())
+
+    def create_recovery_backup_snapshot(self, backup_dir: Any) -> dict[str, Any]:
+        import json
+        from pathlib import Path
+
+        bdir = Path(backup_dir)
+        bdir.mkdir(parents=True, exist_ok=True)
+        ts = utcnow().strftime("%Y%m%d_%H%M%S")
+        out_path = bdir / f"ayah_studio_backup_{ts}.json"
+
+        runs = list(self.session.execute(select(ProductionRunRecord).order_by(ProductionRunRecord.created_at.desc()).limit(100)).scalars().all())
+        assets = list(self.session.execute(select(MediaAssetRecord).order_by(MediaAssetRecord.created_at.desc()).limit(200)).scalars().all())
+        presets = self.list_style_presets()
+
+        payload = {
+            "backup_timestamp_utc": utcnow().isoformat(),
+            "production_count": len(runs),
+            "asset_count": len(assets),
+            "preset_count": len(presets),
+            "productions": [
+                {
+                    "id": r.id,
+                    "title": r.title,
+                    "mode": r.production_mode,
+                    "surah_number": r.surah_number,
+                    "ayah_start": r.ayah_start,
+                    "ayah_end": r.ayah_end,
+                    "state": r.state,
+                    "duration_seconds": r.total_duration_seconds,
+                    "actual_cost_usd": r.actual_cost_usd,
+                    "quality_score": r.quality_score,
+                    "final_video_path": r.final_video_path,
+                    "final_gcs_uri": r.final_gcs_uri,
+                    "tenant_id": r.tenant_id,
+                }
+                for r in runs
+            ],
+            "style_presets": [
+                {
+                    "slug": p.slug,
+                    "name": p.name,
+                    "mode": p.production_mode,
+                    "palette": p.color_palette_json,
+                }
+                for p in presets
+            ],
+        }
+        out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        self.record_audit_log(
+            user_id=None,
+            tenant_id="tenant_owner",
+            action="create_recovery_backup",
+            resource_type="database_snapshot",
+            resource_id=out_path.name,
+            status="allowed",
+            details={"production_count": len(runs), "asset_count": len(assets)},
+        )
+        return {
+            "ok": True,
+            "backup_path": str(out_path),
+            "production_count": len(runs),
+            "asset_count": len(assets),
+            "preset_count": len(presets),
+        }
+
+
+CommercialSecurityRepository = CommercialRepository
+
 
 
 

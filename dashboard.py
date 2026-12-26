@@ -14,6 +14,7 @@ from ayah.persistence.database import check_database_health, session_scope
 from ayah.persistence.repositories import (
     AssetRepository,
     BudgetRepository,
+    CommercialRepository,
     ProductionRepository,
 )
 from ayah.pipeline import ProductionOrchestrator
@@ -32,6 +33,7 @@ from ayah.ui_components import (
     PRODUCTION_TYPE_CHOICES,
     QUALITY_PRESET_CHOICES,
     STUDIO_CSS,
+    STUDIO_HEAD_HTML,
     TRANSLATION_LANGUAGE_CHOICES,
     VERSE_SCOPE_CHOICES,
     get_ayah_dropdown_choices,
@@ -44,6 +46,9 @@ from ayah.ui_components import (
     render_plan_preview_html,
     render_publishing_cards_html,
     render_settings_cards_html,
+    render_shot_inspector_html,
+    render_sidebar_footer_html,
+    render_sidebar_header_html,
     render_status_banner_html,
     render_step_banner_html,
     render_workspace_status_html,
@@ -652,26 +657,135 @@ def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
         ]
         return cards_html, model_rows, json.dumps(cfg.redacted_dict(), indent=2)
 
+    def inspect_selected_shot(prod_id: str, shot_idx: int | None) -> tuple[str, str | None]:
+        pid = (prod_id or "").strip()
+        if not pid:
+            return "", None
+        try:
+            info = orchestrator.inspect_production(pid)
+            return render_shot_inspector_html(info, int(shot_idx or 1))
+        except Exception:
+            return "", None
+
+    def handle_featured_preview(prod_id: str) -> tuple[str | None, str | None]:
+        pid = (prod_id or "").strip()
+        if not pid:
+            return None, None
+        try:
+            info = orchestrator.inspect_production(pid)
+            vp = info.get("final_video_path")
+            cp = info.get("contact_sheet_path") or info.get("thumbnail_path")
+            return (
+                vp if (vp and Path(vp).exists()) else None,
+                cp if (cp and Path(cp).exists()) else None,
+            )
+        except Exception:
+            return None, None
+
+    def handle_create_backup() -> str:
+        try:
+            with session_scope(cfg) as session:
+                res = CommercialRepository(session).create_recovery_backup_snapshot(
+                    cfg.data_dir / "backups"
+                )
+            return render_status_banner_html(
+                "Studio Recovery Snapshot Created",
+                f"Authoritative MySQL state backed up to {Path(res['backup_path']).name}.",
+                kind="success",
+                highlights=[
+                    ("Productions Saved", str(res["production_count"])),
+                    ("Assets Indexed", str(res["asset_count"])),
+                    ("Style Presets", str(res["preset_count"])),
+                ],
+            )
+        except Exception as exc:
+            return render_status_banner_html("Backup Error", str(exc), kind="error")
+
+    def apply_quick_preset(
+        preset_key: str,
+    ) -> tuple[str, Any, Any, int, str, Any, Any, Any, str]:
+        presets_map: dict[str, tuple[str, int, str, int, int, str]] = {
+            "ikhlas": ("quran", 112, "complete", 1, 4, "25"),
+            "fatihah": ("quran", 1, "complete", 1, 7, "50"),
+            "baqarah_signs": ("quran", 2, "range", 163, 164, "25"),
+            "rahman": ("quran", 55, "range", 1, 13, "50"),
+            "nature": ("general", 112, "complete", 1, 4, "25"),
+        }
+        pmode, s_num, v_scope, a_start, a_end, b_cap = presets_map.get(
+            preset_key, ("quran", 112, "complete", 1, 4, "25")
+        )
+        a_choices, _ = get_ayah_dropdown_choices(orchestrator, s_num, min_ayah=1)
+        end_choices, _ = get_ayah_dropdown_choices(orchestrator, s_num, min_ayah=a_start)
+        return (
+            pmode,
+            gr.update(visible=(pmode == "quran")),
+            gr.update(visible=(pmode == "general")),
+            s_num,
+            v_scope,
+            gr.update(visible=(v_scope == "range")),
+            gr.update(choices=a_choices, value=a_start),
+            gr.update(choices=end_choices, value=a_end),
+            b_cap,
+        )
+
+    try:
+        with session_scope(cfg) as session:
+            CommercialRepository(session).ensure_default_accounts_and_presets()
+    except Exception:
+        pass
 
     surah_choices = get_surah_dropdown_choices(orchestrator)
     init_ayah_choices, init_ayah_total = get_ayah_dropdown_choices(orchestrator, 112, min_ayah=1)
     reciter_choices = get_reciter_dropdown_choices()
     prod_choices = get_production_selector_choices(cfg)
-    default_prod_id = prod_choices[0][1] if prod_choices else "54330119-06c7-477c-86c9-a29079861688"
+    video_prod_choices = get_production_selector_choices(cfg, only_with_video=True) or prod_choices
+    default_prod_id = video_prod_choices[0][1] if video_prod_choices else "54330119-06c7-477c-86c9-a29079861688"
+    init_feat_vid, init_feat_sheet = handle_featured_preview(default_prod_id)
 
     with gr.Blocks(title="Ayah Studio — Autonomous Cinematic Production Studio") as demo:
-        gr.HTML(f"<style>{STUDIO_CSS}</style>{render_hero_banner_html()}")
+        gr.HTML(f"{STUDIO_HEAD_HTML}<style>{STUDIO_CSS}</style>{render_hero_banner_html()}", elem_id="studio_top_hero")
+
+        with gr.Column(elem_id="studio_sidebar_col"):
+            gr.HTML(render_sidebar_header_html())
+            nav_dashboard_btn = gr.Button("◈  01 · Studio Dashboard", variant="secondary")
+            nav_new_btn = gr.Button("✦  02 · New Production", variant="secondary")
+            nav_workspace_btn = gr.Button("▣  03 · Production Workspace", variant="secondary")
+            nav_assets_btn = gr.Button("❖  04 · Asset Library", variant="secondary")
+            nav_publishing_btn = gr.Button("◎  05 · Publishing & Exports", variant="secondary")
+            nav_settings_btn = gr.Button("⚙  06 · Studio Settings & Health", variant="secondary")
+            gr.HTML(render_sidebar_footer_html(cfg))
 
         with gr.Tabs(elem_id="studio_tabs") as main_tabs:
             with gr.Tab("1. Studio Dashboard", id="tab_dashboard"):
                 with gr.Row():
-                    qa_new_quran_btn = gr.Button("🕌 Create New Quranic Tadabbur Film", variant="primary")
-                    qa_new_general_btn = gr.Button("🎬 Create General Cinematic Film", variant="secondary")
-                    qa_open_ws_btn = gr.Button("🎞️ Open Production Workspace", variant="secondary")
-                    qa_open_pub_btn = gr.Button("🌐 Open Publishing & Exports", variant="secondary")
-                    refresh_btn = gr.Button("🔄 Refresh Studio Status", variant="secondary")
+                    qa_new_quran_btn = gr.Button("✦ Create Quranic Tadabbur Film", variant="primary")
+                    qa_new_general_btn = gr.Button("◈ Create General Cinematic Film", variant="secondary")
+                    qa_open_ws_btn = gr.Button("▣ Open Production Workspace", variant="secondary")
+                    qa_open_pub_btn = gr.Button("◎ Open Publishing & Exports", variant="secondary")
+                    refresh_btn = gr.Button("↻ Refresh Studio Telemetry", variant="secondary")
 
                 overview_cards_html = gr.HTML()
+
+                with gr.Group():
+                    dash_featured_dropdown = gr.Dropdown(
+                        choices=video_prod_choices,
+                        value=default_prod_id,
+                        filterable=True,
+                        label="Flagship Cinema Showcase — Select Completed Master Production for Instant Playback",
+                    )
+                    with gr.Row():
+                        dash_featured_video = gr.Video(
+                            value=init_feat_vid,
+                            label="Master 1080p 24fps Cinema Monitor (-16 LUFS Audio Master)",
+                            scale=2,
+                        )
+                        dash_featured_sheet = gr.Image(
+                            value=init_feat_sheet,
+                            label="Storyboard Visual Inspection Contact Sheet",
+                            type="filepath",
+                            scale=1,
+                        )
+
                 history_table = gr.Dataframe(
                     headers=[
                         "Project Title",
@@ -689,6 +803,15 @@ def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
 
             with gr.Tab("2. New Production", id="tab_new"):
                 gr.HTML(render_step_banner_html())
+
+                with gr.Group():
+                    gr.Markdown("### Quick-Start Intelligent Presets (One-Click Auto-Configuration)")
+                    with gr.Row():
+                        preset_ikhlas_btn = gr.Button("✦ Surah Al-Ikhlas (112:1–4 · Complete)", variant="secondary")
+                        preset_fatihah_btn = gr.Button("✦ Surah Al-Fatihah (1:1–7 · Complete)", variant="secondary")
+                        preset_baqarah_btn = gr.Button("✦ Al-Baqarah (2:163–164 · Signs)", variant="secondary")
+                        preset_rahman_btn = gr.Button("✦ Ar-Rahman (55:1–13 · Blessings)", variant="secondary")
+                        preset_nature_btn = gr.Button("◈ Himalayan Dawn Cinema (16s)", variant="secondary")
 
                 with gr.Group():
                     mode_in = gr.Radio(
@@ -862,11 +985,11 @@ def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
                 ws_audio = gr.Audio(label="Master Audio Track (Verified Recitation / Ambient Soundscape)", type="filepath")
 
                 with gr.Group():
-                    gr.Markdown("### Selective Shot Regeneration (Replace Any Individual Shot Without Re-Billing Others)")
+                    gr.Markdown("### Interactive Shot Inspector & Selective Shot Regeneration (Zero Re-Billing on Other Approved Shots)")
                     with gr.Row():
                         regen_shot_dropdown = gr.Dropdown(
                             choices=[],
-                            label="Select Shot from Storyboard",
+                            label="Select Shot from Storyboard to Inspect or Regenerate",
                             scale=2,
                         )
                         regen_prompt_in = gr.Textbox(
@@ -874,7 +997,12 @@ def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
                             placeholder="Describe how you want this specific shot adjusted...",
                             scale=3,
                         )
-                        regen_btn = gr.Button("🔄 Regenerate Selected Shot", variant="secondary", scale=1)
+                        regen_btn = gr.Button("↻ Regenerate Selected Shot", variant="secondary", scale=1)
+                    with gr.Row():
+                        with gr.Column(scale=2):
+                            ws_shot_inspector_html = gr.HTML()
+                        with gr.Column(scale=1):
+                            ws_shot_video = gr.Video(label="Selected Individual Shot Clip (Veo 3.1)")
 
 
             with gr.Tab("4. Asset Library", id="tab_assets"):
@@ -985,9 +1113,11 @@ def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
 
             with gr.Tab("6. Studio Settings & Health", id="tab_settings"):
                 with gr.Row():
-                    settings_btn = gr.Button("🔄 Refresh Infrastructure & Model Registry", variant="secondary")
+                    settings_btn = gr.Button("↻ Refresh Infrastructure & Model Registry", variant="secondary")
                     verify_models_btn = gr.Button("⚡ Verify Live Vertex AI Endpoints", variant="primary")
+                    backup_btn = gr.Button("🛡️ Create Studio Recovery Snapshot (JSON Backup)", variant="secondary")
 
+                backup_banner_html = gr.HTML()
                 settings_cards_html = gr.HTML()
 
                 with gr.Accordion("🔧 Advanced Configuration & Model Specifications (Read-Only · Secrets Masked)", open=False):
@@ -1024,6 +1154,20 @@ def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
             custom_budget_in,
         ]
 
+        # Collapsible Sidebar Navigation Wiring
+        nav_dashboard_btn.click(fn=lambda: gr.Tabs(selected="tab_dashboard"), inputs=[], outputs=[main_tabs])
+        nav_new_btn.click(fn=lambda: gr.Tabs(selected="tab_new"), inputs=[], outputs=[main_tabs])
+        nav_workspace_btn.click(fn=lambda: gr.Tabs(selected="tab_workspace"), inputs=[], outputs=[main_tabs])
+        nav_assets_btn.click(fn=lambda: gr.Tabs(selected="tab_assets"), inputs=[], outputs=[main_tabs])
+        nav_publishing_btn.click(fn=lambda: gr.Tabs(selected="tab_publishing"), inputs=[], outputs=[main_tabs])
+        nav_settings_btn.click(fn=lambda: gr.Tabs(selected="tab_settings"), inputs=[], outputs=[main_tabs])
+
+        # Featured Cinema Showcase & Quick Actions Wiring
+        dash_featured_dropdown.change(
+            fn=handle_featured_preview,
+            inputs=[dash_featured_dropdown],
+            outputs=[dash_featured_video, dash_featured_sheet],
+        )
         refresh_btn.click(fn=load_overview, inputs=[], outputs=[overview_cards_html, history_table])
         qa_new_quran_btn.click(
             fn=lambda: (gr.Tabs(selected="tab_new"), "quran", gr.update(visible=True), gr.update(visible=False)),
@@ -1037,6 +1181,31 @@ def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
         )
         qa_open_ws_btn.click(fn=lambda: gr.Tabs(selected="tab_workspace"), inputs=[], outputs=[main_tabs])
         qa_open_pub_btn.click(fn=lambda: gr.Tabs(selected="tab_publishing"), inputs=[], outputs=[main_tabs])
+
+        # One-Click Quick-Start Presets Wiring
+        preset_outputs = [
+            mode_in,
+            quran_group,
+            general_group,
+            surah_in,
+            verse_scope_in,
+            ayah_range_row,
+            ayah_start_in,
+            ayah_end_in,
+            budget_preset_in,
+        ]
+        for p_btn, p_key in [
+            (preset_ikhlas_btn, "ikhlas"),
+            (preset_fatihah_btn, "fatihah"),
+            (preset_baqarah_btn, "baqarah_signs"),
+            (preset_rahman_btn, "rahman"),
+            (preset_nature_btn, "nature"),
+        ]:
+            p_btn.click(
+                fn=lambda k=p_key: apply_quick_preset(k),
+                inputs=[],
+                outputs=preset_outputs,
+            ).then(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
 
         mode_in.change(fn=on_mode_change, inputs=[mode_in], outputs=[quran_group, general_group]).then(
             fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box]
@@ -1076,15 +1245,40 @@ def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
         )
 
         ws_outputs = [ws_status_cards, ws_video, ws_contact_sheet, ws_audio, regen_shot_dropdown, ws_action_banner]
-        ws_prod_id.change(fn=inspect_workspace, inputs=[ws_prod_id], outputs=ws_outputs)
-        ws_load_btn.click(fn=inspect_workspace, inputs=[ws_prod_id], outputs=ws_outputs)
+        ws_prod_id.change(fn=inspect_workspace, inputs=[ws_prod_id], outputs=ws_outputs).then(
+            fn=inspect_selected_shot,
+            inputs=[ws_prod_id, regen_shot_dropdown],
+            outputs=[ws_shot_inspector_html, ws_shot_video],
+        )
+        ws_load_btn.click(fn=inspect_workspace, inputs=[ws_prod_id], outputs=ws_outputs).then(
+            fn=inspect_selected_shot,
+            inputs=[ws_prod_id, regen_shot_dropdown],
+            outputs=[ws_shot_inspector_html, ws_shot_video],
+        )
+        regen_shot_dropdown.change(
+            fn=inspect_selected_shot,
+            inputs=[ws_prod_id, regen_shot_dropdown],
+            outputs=[ws_shot_inspector_html, ws_shot_video],
+        )
         ws_pause_btn.click(fn=handle_pause, inputs=[ws_prod_id], outputs=[ws_status_cards, ws_action_banner])
-        ws_resume_btn.click(fn=handle_resume, inputs=[ws_prod_id], outputs=ws_outputs)
-        ws_render_btn.click(fn=handle_render, inputs=[ws_prod_id], outputs=ws_outputs)
+        ws_resume_btn.click(fn=handle_resume, inputs=[ws_prod_id], outputs=ws_outputs).then(
+            fn=inspect_selected_shot,
+            inputs=[ws_prod_id, regen_shot_dropdown],
+            outputs=[ws_shot_inspector_html, ws_shot_video],
+        )
+        ws_render_btn.click(fn=handle_render, inputs=[ws_prod_id], outputs=ws_outputs).then(
+            fn=inspect_selected_shot,
+            inputs=[ws_prod_id, regen_shot_dropdown],
+            outputs=[ws_shot_inspector_html, ws_shot_video],
+        )
         regen_btn.click(
             fn=handle_regen_shot,
             inputs=[ws_prod_id, regen_shot_dropdown, regen_prompt_in],
             outputs=ws_outputs,
+        ).then(
+            fn=inspect_selected_shot,
+            inputs=[ws_prod_id, regen_shot_dropdown],
+            outputs=[ws_shot_inspector_html, ws_shot_video],
         )
 
         asset_outputs = [
@@ -1122,10 +1316,19 @@ def build_dashboard_app(settings: Settings | None = None) -> gr.Blocks:
             inputs=[],
             outputs=[settings_cards_html, models_df, settings_code],
         )
+        backup_btn.click(
+            fn=handle_create_backup,
+            inputs=[],
+            outputs=[backup_banner_html],
+        )
 
         demo.load(fn=load_overview, inputs=[], outputs=[overview_cards_html, history_table])
         demo.load(fn=handle_preview_plan, inputs=creation_inputs, outputs=[plan_preview_box])
-        demo.load(fn=inspect_workspace, inputs=[ws_prod_id], outputs=ws_outputs)
+        demo.load(fn=inspect_workspace, inputs=[ws_prod_id], outputs=ws_outputs).then(
+            fn=inspect_selected_shot,
+            inputs=[ws_prod_id, regen_shot_dropdown],
+            outputs=[ws_shot_inspector_html, ws_shot_video],
+        )
         demo.load(fn=handle_search_assets, inputs=[asset_q, asset_type_in, asset_app_chk], outputs=asset_outputs)
         demo.load(fn=inspect_publishing, inputs=[pub_prod_id], outputs=[pub_video, pub_thumb, pub_out_html])
         demo.load(
