@@ -53,12 +53,45 @@ class StoryboardManager:
         shots_data = [s.model_dump(mode="json") for s in storyboard.shots]
 
         with session_scope(self.settings) as session:
+            from ayah.persistence.repositories import WorldAndLearningRepository
+
             repo = ProductionRepository(session)
             shot_records = repo.save_storyboard_and_shots(
                 production_id=production_id,
                 storyboard_dict=sb_dict,
                 shots_data=shots_data,
             )
+
+            acts_map: dict[int, dict[str, Any]] = {}
+            for shot in storyboard.shots:
+                act_entry = acts_map.setdefault(
+                    shot.act_index,
+                    {
+                        "act_index": shot.act_index,
+                        "title": shot.act_title or f"Act {shot.act_index}",
+                        "dramatic_purpose": shot.narrative_purpose[:200],
+                        "emotional_shift": shot.emotional_purpose[:180],
+                        "planned_duration_seconds": 0.0,
+                        "chapters": set(),
+                    },
+                )
+                act_entry["planned_duration_seconds"] = round(
+                    float(act_entry["planned_duration_seconds"]) + float(shot.expected_duration_seconds), 2
+                )
+                act_entry["chapters"].add(shot.chapter_index)
+
+            acts_payload = [
+                {
+                    "act_index": k,
+                    "title": v["title"],
+                    "dramatic_purpose": v["dramatic_purpose"],
+                    "emotional_shift": v["emotional_shift"],
+                    "planned_duration_seconds": v["planned_duration_seconds"],
+                    "chapters": sorted(v["chapters"]),
+                }
+                for k, v in sorted(acts_map.items())
+            ]
+            WorldAndLearningRepository(session).save_production_acts(production_id, acts_payload)
 
             stmt_sp = select(ScreenplayRecord).where(
                 ScreenplayRecord.production_id == production_id

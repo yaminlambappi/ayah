@@ -69,6 +69,10 @@ class TimelineBuilder:
                     cursor = end_t
 
                 shot_rec: ShotRecord | None = shot_rows.get(shot.shot_index)
+                trans_in = "fade_in" if idx == 1 else (shot.editing_transition or "cut")
+                trans_out = "fade_out" if idx == len(shots) else (shot.editing_transition or "cut")
+                j_lead = float(shot.audio_spec.j_cut_lead_seconds) if hasattr(shot, "audio_spec") else 0.0
+                l_trail = float(shot.audio_spec.l_cut_trail_seconds) if hasattr(shot, "audio_spec") else 0.0
                 seg_rec = TimelineSegmentRecord(
                     production_id=production_id,
                     shot_id=shot_rec.id if shot_rec else None,
@@ -76,14 +80,19 @@ class TimelineBuilder:
                     start_time_seconds=start_t,
                     end_time_seconds=end_t,
                     duration_seconds=dur,
-                    transition_in="fade_in" if idx == 1 else "cut",
-                    transition_out="fade_out" if idx == len(shots) else "cut",
+                    transition_in=trans_in,
+                    transition_out=trans_out,
                     ayah_number=shot.ayah_number_start,
                     segment_metadata={
+                        "shot_uid": getattr(shot, "shot_uid", ""),
                         "shot_index": shot.shot_index,
+                        "act_index": shot.act_index,
                         "chapter_index": shot.chapter_index,
                         "sequence_index": shot.sequence_index,
                         "scene_index": shot.scene_index,
+                        "beat_index": getattr(shot, "beat_index", idx),
+                        "j_cut_lead_seconds": j_lead,
+                        "l_cut_trail_seconds": l_trail,
                         "ayah_start": shot.ayah_number_start,
                         "ayah_end": shot.ayah_number_end,
                     },
@@ -97,6 +106,9 @@ class TimelineBuilder:
                         "start_time_seconds": start_t,
                         "end_time_seconds": end_t,
                         "duration_seconds": dur,
+                        "transition": trans_in,
+                        "j_cut_lead_seconds": j_lead,
+                        "l_cut_trail_seconds": l_trail,
                         "ayah_start": shot.ayah_number_start,
                         "ayah_end": shot.ayah_number_end,
                     }

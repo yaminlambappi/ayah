@@ -1,0 +1,11 @@
+QUANTUM ENTANGLEMENT & NONLOCAL CORRELATION — VERIFIED SCIENTIFIC SOURCE BRIEF
+Source Classification: Public Educational Physics Monograph (Cleared Reference Material)
+
+Section 1 — Superposition and Wavefunction Preparation
+In quantum mechanics, an isolated physical system such as a pair of polarized photons generated via spontaneous parametric down-conversion (SPDC) inside a beta-barium borate (BBO) nonlinear crystal exists in a coherent superposition of joint quantum states prior to measurement. Neither photon possesses a predetermined standalone polarization state independent of its partner; instead, a single shared wavefunction psi_AB describes the composite two-particle system.
+
+Section 2 — Einstein-Podolsky-Rosen (EPR) Paradox and Bell's Theorem
+In 1935, Einstein, Podolsky, and Rosen argued that quantum mechanics might be incomplete if distant measurements instantaneously correlated without local hidden variables. In 1964, physicist John Stewart Bell derived an experimentally testable mathematical inequality proving that no local hidden-variable theory can reproduce all statistical predictions of quantum mechanics when Alice and Bob measure entangled particles along independent analyzer angles.
+
+Section 3 — Experimental Verification and Decoherence
+Precision optical-table experiments by Freedman and Clauser (1972), Aspect, Dalibard, and Roger (1982), and Zeilinger's long-baseline interferometry conclusively violated Bell's inequality across kilometer separations while closing locality and freedom-of-choice loopholes. However, entangled correlation cannot transmit faster-than-light classical messages because each local detector registers a random 50/50 outcome until Alice and Bob compare timestamped coincidence logs over a classical channel. Interaction with thermal environments rapidly induces decoherence, dispersing quantum phase relationships into macroscopic surroundings.

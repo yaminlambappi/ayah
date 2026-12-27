@@ -338,6 +338,70 @@ def pause_cmd(
     console.print_json(json.dumps(res, indent=2, default=str))
 
 
+@app.command("cancel")
+def cancel_cmd(
+    production_id: str = typer.Argument(..., help="Production ID to cancel"),
+) -> None:
+    """Safely cancel an active or paused production and release unconsumed budget."""
+    orchestrator = ProductionOrchestrator(get_settings())
+    res = orchestrator.cancel_production(production_id)
+    console.print_json(json.dumps(res, indent=2, default=str))
+
+
+@app.command("revise")
+def revise_cmd(
+    production_id: str = typer.Argument(..., help="Production ID to revise"),
+    instruction: str = typer.Option(..., "--instruction", "-i", help="Natural-language director instruction"),
+) -> None:
+    """Apply a surgical natural-language creative revision while preserving approved material."""
+    orchestrator = ProductionOrchestrator(get_settings())
+    res = orchestrator.apply_natural_language_revision(production_id, instruction)
+    console.print_json(json.dumps(res, indent=2, default=str))
+
+
+@app.command("undo")
+def undo_cmd(
+    production_id: str = typer.Argument(..., help="Production ID to undo last revision"),
+) -> None:
+    """Undo the most recent natural-language revision and restore the prior version."""
+    orchestrator = ProductionOrchestrator(get_settings())
+    res = orchestrator.undo_last_revision(production_id)
+    console.print_json(json.dumps(res, indent=2, default=str))
+
+
+@app.command("worlds")
+def worlds_cmd() -> None:
+    """List persistent cinematic universes and their canon entities."""
+    from ayah.persistence.repositories import WorldAndLearningRepository
+
+    settings = get_settings()
+    with session_scope(settings) as session:
+        wrepo = WorldAndLearningRepository(session)
+        universes = [
+            {
+                "universe_id": u.id,
+                "slug": u.slug,
+                "name": u.name,
+                "episode_count": u.episode_count,
+                "entities": [
+                    {"type": e.entity_type, "name": e.canonical_name, "signature": e.identity_signature[:120]}
+                    for e in wrepo.list_world_entities(u.id)
+                ],
+            }
+            for u in wrepo.list_universes()
+        ]
+    console.print_json(json.dumps({"universe_count": len(universes), "universes": universes}, indent=2))
+
+
+@app.command("benchmarks")
+def benchmarks_cmd() -> None:
+    """Prepare and verify all 4 Mandatory UACI Quality Demonstrations offline ($0.00 live spend)."""
+    from ayah.benchmarks import run_all_mandatory_benchmarks
+
+    res = run_all_mandatory_benchmarks(get_settings())
+    console.print_json(json.dumps(res, indent=2, default=str))
+
+
 @app.command("render")
 def render_cmd(
     production_id: str = typer.Argument(..., help="Production ID to render"),

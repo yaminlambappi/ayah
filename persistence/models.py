@@ -98,6 +98,15 @@ class ProductionRunRecord(Base):
     subtitle_ass_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     subtitle_srt_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    universe_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    episode_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cycle_stage: Mapped[str] = mapped_column(String(32), default="understand", index=True)
+    current_version: Mapped[int] = mapped_column(Integer, default=1)
+    autonomous_authorized: Mapped[bool] = mapped_column(Boolean, default=False)
+    background_worker_status: Mapped[str] = mapped_column(String(32), default="idle")
+    source_document_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    media_provenance: Mapped[str] = mapped_column(String(48), default="OFFLINE_FIXTURE", index=True)
+    provenance_report_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     owner_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     tenant_id: Mapped[str] = mapped_column(String(64), default="tenant_owner", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -203,10 +212,16 @@ class ShotRecord(Base):
         String(36), ForeignKey("scenes.id", ondelete="SET NULL"), nullable=True, index=True
     )
     shot_index: Mapped[int] = mapped_column(Integer, index=True)
+    act_index: Mapped[int] = mapped_column(Integer, default=1)
     chapter_index: Mapped[int] = mapped_column(Integer, default=1)
     sequence_index: Mapped[int] = mapped_column(Integer, default=1)
     scene_index: Mapped[int] = mapped_column(Integer, default=1)
     state: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    locked: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    importance_tier: Mapped[str] = mapped_column(String(32), default="standard")
+    character_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    location_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    defect_history_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     ayah_number_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ayah_number_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
     expected_duration_seconds: Mapped[float] = mapped_column(Float, default=8.0)
@@ -1008,4 +1023,237 @@ class CreativeStylePresetRecord(Base):
     is_system: Mapped[bool] = mapped_column(Boolean, default=True)
     usage_count: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ==========================================
+# 7. UNIVERSAL AUTONOMOUS CINEMATIC INTELLIGENCE (WORLD, REASONING, REVISIONS & LEARNING)
+# ==========================================
+
+
+class CinematicUniverseRecord(Base):
+    __tablename__ = "cinematic_universes"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    slug: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    description: Mapped[str] = mapped_column(Text, default="")
+    tenant_id: Mapped[str] = mapped_column(String(64), default="tenant_owner", index=True)
+    canon_rules_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    style_bible_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    continuity_ledger_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    episode_count: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class WorldEntityRecord(Base):
+    __tablename__ = "world_entities"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    universe_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("cinematic_universes.id", ondelete="CASCADE"), index=True
+    )
+    production_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("production_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    entity_key: Mapped[str] = mapped_column(String(128), index=True)
+    entity_type: Mapped[str] = mapped_column(String(32), index=True)
+    canonical_name: Mapped[str] = mapped_column(String(255), index=True)
+    identity_signature: Mapped[str] = mapped_column(Text, default="")
+    appearance_spec_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    wardrobe_proportions_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    history_motivations_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    relationships_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    reference_asset_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class WorldChronologyStateRecord(Base):
+    __tablename__ = "world_chronology_states"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    universe_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("cinematic_universes.id", ondelete="CASCADE"), index=True
+    )
+    production_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("production_runs.id", ondelete="CASCADE"), index=True
+    )
+    act_index: Mapped[int] = mapped_column(Integer, default=1)
+    chapter_index: Mapped[int] = mapped_column(Integer, default=1)
+    scene_index: Mapped[int] = mapped_column(Integer, default=1)
+    shot_index: Mapped[int] = mapped_column(Integer, default=1, index=True)
+    narrative_timestamp: Mapped[str] = mapped_column(String(128), default="Day 1")
+    environment_time_weather_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    character_states_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    object_states_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    audience_knowledge_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    prior_events_summary: Mapped[str] = mapped_column(Text, default="")
+    future_hooks_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CreativeTreatmentRecord(Base):
+    __tablename__ = "creative_treatments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    production_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("production_runs.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    intention_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    candidates_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    selected_treatment_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    departments_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    rights_clearance_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProductionActRecord(Base):
+    __tablename__ = "production_acts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    production_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("production_runs.id", ondelete="CASCADE"), index=True
+    )
+    act_index: Mapped[int] = mapped_column(Integer, index=True)
+    title: Mapped[str] = mapped_column(String(255))
+    dramatic_purpose: Mapped[str] = mapped_column(Text, default="")
+    emotional_shift: Mapped[str] = mapped_column(String(255), default="")
+    planned_duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    chapters_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProductionVersionRecord(Base):
+    __tablename__ = "production_versions"
+    __table_args__ = (
+        UniqueConstraint("production_id", "version_number", name="uq_prod_version_num"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    production_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("production_runs.id", ondelete="CASCADE"), index=True
+    )
+    version_number: Mapped[int] = mapped_column(Integer, default=1, index=True)
+    parent_version_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    revision_instruction: Mapped[str] = mapped_column(Text, default="initial_production_plan")
+    impact_plan_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    storyboard_snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    locked_shot_indices_json: Mapped[list[int]] = mapped_column(JSON, default=list)
+    shot_video_map_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    timeline_snapshot_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    master_video_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128), default="director")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AssetLockRecord(Base):
+    __tablename__ = "asset_locks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    production_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("production_runs.id", ondelete="CASCADE"), index=True
+    )
+    shot_index: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    lock_type: Mapped[str] = mapped_column(String(32), default="shot_approval")
+    reason: Mapped[str] = mapped_column(String(255), default="Preserved approved material")
+    locked_by: Mapped[str] = mapped_column(String(128), default="owner")
+    active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CompleteFilmReviewRecord(Base):
+    __tablename__ = "complete_film_reviews"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    production_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("production_runs.id", ondelete="CASCADE"), index=True
+    )
+    version_number: Mapped[int] = mapped_column(Integer, default=1)
+    passed: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    overall_experience_score: Mapped[float] = mapped_column(Float, default=0.85)
+    deterministic_metrics_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    multimodal_review_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    blind_evaluation_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    human_feedback_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CreativeLearningMemoryRecord(Base):
+    __tablename__ = "creative_learning_memories"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(64), default="tenant_owner", index=True)
+    universe_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    production_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("production_runs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    epistemic_category: Mapped[str] = mapped_column(String(32), default="project_fact", index=True)
+    memory_type: Mapped[str] = mapped_column(String(64), default="creative_decision", index=True)
+    model_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    context_tags_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    lesson_summary: Mapped[str] = mapped_column(Text)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    authority_weight: Mapped[float] = mapped_column(Float, default=1.0)
+    applied_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class StoryGraphEventRecord(Base):
+    __tablename__ = "story_graph_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    universe_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("cinematic_universes.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    production_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("production_runs.id", ondelete="CASCADE"), index=True
+    )
+    world_version: Mapped[int] = mapped_column(Integer, default=1, index=True)
+    node_key: Mapped[str] = mapped_column(String(128), index=True)
+    act_index: Mapped[int] = mapped_column(Integer, default=1)
+    scene_index: Mapped[int] = mapped_column(Integer, default=1)
+    beat_index: Mapped[int] = mapped_column(Integer, default=1)
+    shot_index: Mapped[int] = mapped_column(Integer, default=1, index=True)
+    actor_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    location_id: Mapped[str] = mapped_column(String(128), default="")
+    objective: Mapped[str] = mapped_column(Text, default="")
+    action_text: Mapped[str] = mapped_column(Text, default="")
+    consequence_text: Mapped[str] = mapped_column(Text, default="")
+    causal_parent_keys_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    setup_payoff_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    knowledge_delta_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    object_state_changes_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    contradictions_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    epistemic_status: Mapped[str] = mapped_column(String(32), default="approved_canon", index=True)
+    source_citation: Mapped[str] = mapped_column(String(512), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EntityVisualIdentityRecord(Base):
+    __tablename__ = "entity_visual_identities"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    universe_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("cinematic_universes.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    identity_key: Mapped[str] = mapped_column(String(128), index=True)
+    category: Mapped[str] = mapped_column(String(32), default="character", index=True)
+    canonical_name: Mapped[str] = mapped_column(String(255), index=True)
+    physical_geometry_spec: Mapped[str] = mapped_column(Text, default="")
+    surface_and_wardrobe_spec: Mapped[str] = mapped_column(Text, default="")
+    viewing_angles_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    approved_states_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    reference_paths_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    perceptual_signature_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    conditioning_prompt: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+
 

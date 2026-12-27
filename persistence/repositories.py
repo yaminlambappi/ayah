@@ -257,7 +257,7 @@ class ProductionRepository:
         if brief is None:
             brief = CreativeBriefRecord(
                 production_id=production_id,
-                title=brief_data.get("title", "Production Brief"),
+                title=str(brief_data.get("title", "Production Brief"))[:255],
                 logline=brief_data.get("logline", ""),
                 brief_json=brief_data,
             )
@@ -302,6 +302,16 @@ class ProductionRepository:
             if idx in existing_shots:
                 rec = existing_shots[idx]
                 rec.shot_plan_json = s_item
+                rec.act_index = int(s_item.get("act_index", rec.act_index or 1))
+                rec.chapter_index = int(s_item.get("chapter_index", rec.chapter_index or 1))
+                rec.sequence_index = int(s_item.get("sequence_index", rec.sequence_index or 1))
+                rec.scene_index = int(s_item.get("scene_index", rec.scene_index or idx))
+                rec.expected_duration_seconds = float(s_item.get("expected_duration_seconds", rec.expected_duration_seconds or 8.0))
+                rec.importance_tier = str(s_item.get("shot_value_tier", rec.importance_tier or "standard"))
+                rec.character_ids_json = list(s_item.get("character_ids") or rec.character_ids_json or [])
+                rec.location_id = s_item.get("location_id") or rec.location_id
+                if not rec.locked:
+                    rec.video_generation_prompt = s_item["video_generation_prompt"]
                 records.append(rec)
                 continue
 
@@ -310,21 +320,27 @@ class ProductionRepository:
                 chapter_index=int(s_item.get("chapter_index", 1)),
                 sequence_index=int(s_item.get("sequence_index", 1)),
                 scene_index=int(s_item.get("scene_index", idx)),
-                title=s_item.get("chapter_title", f"Scene {idx}"),
+                title=str(s_item.get("scene_title") or s_item.get("chapter_title", f"Scene {idx}"))[:255],
                 narrative_purpose=s_item.get("narrative_purpose", ""),
                 duration_seconds=float(s_item.get("expected_duration_seconds", 8.0)),
             )
             self.session.add(scene)
             self.session.flush()
 
+            loc_raw = str(s_item.get("location_id") or "").strip()
             shot = ShotRecord(
                 production_id=production_id,
                 scene_id=scene.id,
                 shot_index=idx,
+                act_index=int(s_item.get("act_index", 1)),
                 chapter_index=int(s_item.get("chapter_index", 1)),
                 sequence_index=int(s_item.get("sequence_index", 1)),
                 scene_index=int(s_item.get("scene_index", idx)),
                 state=ShotState.PENDING.value,
+                locked=bool(s_item.get("locked", False)),
+                importance_tier=str(s_item.get("shot_value_tier", "standard"))[:32],
+                character_ids_json=list(s_item.get("character_ids") or []),
+                location_id=(loc_raw[:64] if loc_raw else None),
                 ayah_number_start=s_item.get("ayah_number_start"),
                 ayah_number_end=s_item.get("ayah_number_end"),
                 expected_duration_seconds=float(s_item.get("expected_duration_seconds", 8.0)),
@@ -1124,6 +1140,600 @@ class CommercialRepository:
 
 
 CommercialSecurityRepository = CommercialRepository
+
+
+class WorldAndLearningRepository:
+    """Repository for Persistent Cinematic Worlds, Versions, Asset Locks, Whole-Film Reviews, and Learning."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get_or_create_universe(
+        self,
+        slug: str,
+        name: str,
+        description: str = "",
+        canon_rules: list[str] | None = None,
+        style_bible: dict[str, Any] | None = None,
+        tenant_id: str = "tenant_owner",
+    ) -> Any:
+        from ayah.persistence.models import CinematicUniverseRecord
+
+        stmt = select(CinematicUniverseRecord).where(CinematicUniverseRecord.slug == slug[:128])
+        uni = self.session.execute(stmt).scalar_one_or_none()
+        if uni is None:
+            uni = CinematicUniverseRecord(
+                slug=slug[:128],
+                name=(name or "Original Universe")[:255],
+                description=description,
+                tenant_id=(tenant_id or "tenant_owner")[:64],
+                canon_rules_json=canon_rules or [],
+                style_bible_json=style_bible or {},
+                continuity_ledger_json={},
+            )
+            self.session.add(uni)
+            self.session.flush()
+        else:
+            if canon_rules:
+                merged = list(dict.fromkeys((uni.canon_rules_json or []) + canon_rules))
+                uni.canon_rules_json = merged
+            if style_bible:
+                uni.style_bible_json = {**(uni.style_bible_json or {}), **style_bible}
+            self.session.flush()
+        return uni
+
+    def list_universes(self, tenant_id: str | None = None, limit: int = 50) -> list[Any]:
+        from ayah.persistence.models import CinematicUniverseRecord
+
+        stmt = select(CinematicUniverseRecord)
+        if tenant_id:
+            stmt = stmt.where(CinematicUniverseRecord.tenant_id == tenant_id)
+        stmt = stmt.order_by(CinematicUniverseRecord.updated_at.desc()).limit(limit)
+        return list(self.session.execute(stmt).scalars().all())
+
+    def upsert_world_entity(
+        self,
+        *,
+        universe_id: str,
+        production_id: str | None,
+        entity_key: str,
+        entity_type: str,
+        canonical_name: str,
+        identity_signature: str,
+        appearance_spec: dict[str, Any] | None = None,
+        wardrobe_proportions: dict[str, Any] | None = None,
+        history_motivations: dict[str, Any] | None = None,
+        relationships: dict[str, Any] | None = None,
+        reference_asset_id: str | None = None,
+    ) -> Any:
+        from ayah.persistence.models import WorldEntityRecord
+
+        ekey = (entity_key or "ent_1")[:128]
+        etype = (entity_type or "object")[:32]
+        cname = (canonical_name or "Entity")[:255]
+        stmt = select(WorldEntityRecord).where(
+            WorldEntityRecord.universe_id == universe_id,
+            WorldEntityRecord.entity_key == ekey,
+        )
+        rec = self.session.execute(stmt).scalar_one_or_none()
+        if rec is None:
+            rec = WorldEntityRecord(
+                universe_id=universe_id,
+                production_id=production_id,
+                entity_key=ekey,
+                entity_type=etype,
+                canonical_name=cname,
+                identity_signature=identity_signature,
+                appearance_spec_json=appearance_spec or {},
+                wardrobe_proportions_json=wardrobe_proportions or {},
+                history_motivations_json=history_motivations or {},
+                relationships_json=relationships or {},
+                reference_asset_id=reference_asset_id,
+            )
+            self.session.add(rec)
+        else:
+            if not rec.locked:
+                rec.identity_signature = identity_signature or rec.identity_signature
+                if appearance_spec:
+                    rec.appearance_spec_json = {**(rec.appearance_spec_json or {}), **appearance_spec}
+                if wardrobe_proportions:
+                    rec.wardrobe_proportions_json = {**(rec.wardrobe_proportions_json or {}), **wardrobe_proportions}
+                if history_motivations:
+                    rec.history_motivations_json = {**(rec.history_motivations_json or {}), **history_motivations}
+                if relationships:
+                    rec.relationships_json = {**(rec.relationships_json or {}), **relationships}
+            if reference_asset_id and not rec.reference_asset_id:
+                rec.reference_asset_id = reference_asset_id
+        self.session.flush()
+        return rec
+
+    def list_world_entities(self, universe_id: str, entity_type: str | None = None) -> list[Any]:
+        from ayah.persistence.models import WorldEntityRecord
+
+        stmt = select(WorldEntityRecord).where(WorldEntityRecord.universe_id == universe_id)
+        if entity_type:
+            stmt = stmt.where(WorldEntityRecord.entity_type == entity_type)
+        stmt = stmt.order_by(WorldEntityRecord.created_at.asc())
+        return list(self.session.execute(stmt).scalars().all())
+
+    def record_chronology_snapshot(
+        self,
+        *,
+        universe_id: str,
+        production_id: str,
+        act_index: int,
+        chapter_index: int,
+        scene_index: int,
+        shot_index: int,
+        narrative_timestamp: str,
+        environment_time_weather: dict[str, Any],
+        character_states: dict[str, Any],
+        object_states: dict[str, Any],
+        audience_knowledge: list[str],
+        prior_events_summary: str = "",
+        future_hooks: list[str] | None = None,
+    ) -> Any:
+        from ayah.persistence.models import WorldChronologyStateRecord
+
+        rec = WorldChronologyStateRecord(
+            universe_id=universe_id,
+            production_id=production_id,
+            act_index=act_index,
+            chapter_index=chapter_index,
+            scene_index=scene_index,
+            shot_index=shot_index,
+            narrative_timestamp=(narrative_timestamp or "Day 1")[:128],
+            environment_time_weather_json=environment_time_weather,
+            character_states_json=character_states,
+            object_states_json=object_states,
+            audience_knowledge_json=audience_knowledge,
+            prior_events_summary=prior_events_summary,
+            future_hooks_json=future_hooks or [],
+        )
+        self.session.add(rec)
+        self.session.flush()
+        return rec
+
+    def list_chronology(self, universe_id: str, production_id: str | None = None) -> list[Any]:
+        from ayah.persistence.models import WorldChronologyStateRecord
+
+        stmt = select(WorldChronologyStateRecord).where(WorldChronologyStateRecord.universe_id == universe_id)
+        if production_id:
+            stmt = stmt.where(WorldChronologyStateRecord.production_id == production_id)
+        stmt = stmt.order_by(WorldChronologyStateRecord.id.asc())
+        return list(self.session.execute(stmt).scalars().all())
+
+    def save_creative_treatment(
+        self,
+        *,
+        production_id: str,
+        intention: dict[str, Any],
+        candidates: list[dict[str, Any]],
+        selected_treatment: dict[str, Any],
+        departments: dict[str, Any],
+        rights_clearance: dict[str, Any],
+    ) -> Any:
+        from ayah.persistence.models import CreativeTreatmentRecord
+
+        stmt = select(CreativeTreatmentRecord).where(CreativeTreatmentRecord.production_id == production_id)
+        rec = self.session.execute(stmt).scalar_one_or_none()
+        if rec is None:
+            rec = CreativeTreatmentRecord(
+                production_id=production_id,
+                intention_json=intention,
+                candidates_json=candidates,
+                selected_treatment_json=selected_treatment,
+                departments_json=departments,
+                rights_clearance_json=rights_clearance,
+            )
+            self.session.add(rec)
+        else:
+            rec.intention_json = intention
+            rec.candidates_json = candidates
+            rec.selected_treatment_json = selected_treatment
+            rec.departments_json = departments
+            rec.rights_clearance_json = rights_clearance
+        self.session.flush()
+        return rec
+
+    def get_creative_treatment(self, production_id: str) -> Any | None:
+        from ayah.persistence.models import CreativeTreatmentRecord
+
+        stmt = select(CreativeTreatmentRecord).where(CreativeTreatmentRecord.production_id == production_id)
+        return self.session.execute(stmt).scalar_one_or_none()
+
+    def save_production_version(
+        self,
+        *,
+        production_id: str,
+        version_number: int,
+        parent_version_number: int | None,
+        revision_instruction: str,
+        impact_plan: dict[str, Any],
+        storyboard_snapshot: dict[str, Any],
+        locked_shot_indices: list[int],
+        shot_video_map: dict[str, Any],
+        timeline_snapshot: list[dict[str, Any]],
+        master_video_path: str | None = None,
+        created_by: str = "director",
+    ) -> Any:
+        from ayah.persistence.models import ProductionVersionRecord
+
+        stmt = select(ProductionVersionRecord).where(
+            ProductionVersionRecord.production_id == production_id,
+            ProductionVersionRecord.version_number == version_number,
+        )
+        rec = self.session.execute(stmt).scalar_one_or_none()
+        if rec is None:
+            rec = ProductionVersionRecord(
+                production_id=production_id,
+                version_number=version_number,
+                parent_version_number=parent_version_number,
+                revision_instruction=revision_instruction,
+                impact_plan_json=impact_plan,
+                storyboard_snapshot_json=storyboard_snapshot,
+                locked_shot_indices_json=locked_shot_indices,
+                shot_video_map_json=shot_video_map,
+                timeline_snapshot_json=timeline_snapshot,
+                master_video_path=master_video_path,
+                created_by=created_by,
+            )
+            self.session.add(rec)
+        else:
+            rec.storyboard_snapshot_json = storyboard_snapshot
+            rec.shot_video_map_json = shot_video_map
+            rec.master_video_path = master_video_path
+        run = self.session.get(ProductionRunRecord, production_id)
+        if run is not None:
+            run.current_version = version_number
+        self.session.flush()
+        return rec
+
+    def list_production_versions(self, production_id: str) -> list[Any]:
+        from ayah.persistence.models import ProductionVersionRecord
+
+        stmt = (
+            select(ProductionVersionRecord)
+            .where(ProductionVersionRecord.production_id == production_id)
+            .order_by(ProductionVersionRecord.version_number.asc())
+        )
+        return list(self.session.execute(stmt).scalars().all())
+
+    def set_shot_lock(
+        self,
+        *,
+        production_id: str,
+        shot_index: int,
+        locked: bool = True,
+        reason: str = "Preserved approved material",
+        locked_by: str = "owner",
+    ) -> None:
+        from ayah.persistence.models import AssetLockRecord
+
+        stmt_s = select(ShotRecord).where(
+            ShotRecord.production_id == production_id,
+            ShotRecord.shot_index == shot_index,
+        )
+        shot = self.session.execute(stmt_s).scalar_one_or_none()
+        if shot is not None:
+            shot.locked = locked
+        stmt_l = select(AssetLockRecord).where(
+            AssetLockRecord.production_id == production_id,
+            AssetLockRecord.shot_index == shot_index,
+        )
+        existing = self.session.execute(stmt_l).scalar_one_or_none()
+        if existing is None and locked:
+            self.session.add(
+                AssetLockRecord(
+                    production_id=production_id,
+                    shot_index=shot_index,
+                    lock_type="shot_lock",
+                    reason=reason[:255],
+                    locked_by=locked_by,
+                    active=True,
+                )
+            )
+        elif existing is not None:
+            existing.active = locked
+            existing.reason = reason[:255]
+        self.session.flush()
+
+    def list_locked_shot_indices(self, production_id: str) -> list[int]:
+        stmt = (
+            select(ShotRecord.shot_index)
+            .where(ShotRecord.production_id == production_id, ShotRecord.locked.is_(True))
+            .order_by(ShotRecord.shot_index.asc())
+        )
+        return [int(x) for x in self.session.execute(stmt).scalars().all()]
+
+    def save_production_acts(self, production_id: str, acts: list[dict[str, Any]]) -> None:
+        from sqlalchemy import delete
+        from ayah.persistence.models import ProductionActRecord
+
+        self.session.execute(
+            delete(ProductionActRecord).where(ProductionActRecord.production_id == production_id)
+        )
+        for act in acts:
+            self.session.add(
+                ProductionActRecord(
+                    production_id=production_id,
+                    act_index=int(act.get("act_index", 1)),
+                    title=str(act.get("title", "Act I"))[:255],
+                    dramatic_purpose=str(act.get("dramatic_purpose", "")),
+                    emotional_shift=str(act.get("emotional_shift", ""))[:255],
+                    planned_duration_seconds=float(act.get("planned_duration_seconds", 0.0)),
+                    chapters_json=list(act.get("chapters", [])),
+                )
+            )
+        self.session.flush()
+
+    def list_production_acts(self, production_id: str) -> list[Any]:
+        from ayah.persistence.models import ProductionActRecord
+
+        stmt = (
+            select(ProductionActRecord)
+            .where(ProductionActRecord.production_id == production_id)
+            .order_by(ProductionActRecord.act_index.asc())
+        )
+        return list(self.session.execute(stmt).scalars().all())
+
+    def save_complete_film_review(
+        self,
+        *,
+        production_id: str,
+        version_number: int,
+        passed: bool,
+        overall_experience_score: float,
+        deterministic_metrics: dict[str, Any],
+        multimodal_review: dict[str, Any],
+        blind_evaluation: dict[str, Any] | None = None,
+        human_feedback: dict[str, Any] | None = None,
+        summary: str = "",
+    ) -> Any:
+        from ayah.persistence.models import CompleteFilmReviewRecord
+
+        rec = CompleteFilmReviewRecord(
+            production_id=production_id,
+            version_number=version_number,
+            passed=passed,
+            overall_experience_score=overall_experience_score,
+            deterministic_metrics_json=deterministic_metrics,
+            multimodal_review_json=multimodal_review,
+            blind_evaluation_json=blind_evaluation or {},
+            human_feedback_json=human_feedback or {},
+            summary=summary,
+        )
+        self.session.add(rec)
+        self.session.flush()
+        return rec
+
+    def get_latest_complete_film_review(self, production_id: str) -> Any | None:
+        from ayah.persistence.models import CompleteFilmReviewRecord
+
+        stmt = (
+            select(CompleteFilmReviewRecord)
+            .where(CompleteFilmReviewRecord.production_id == production_id)
+            .order_by(CompleteFilmReviewRecord.created_at.desc())
+            .limit(1)
+        )
+        return self.session.execute(stmt).scalar_one_or_none()
+
+    def record_learning_memory(
+        self,
+        *,
+        epistemic_category: str,
+        memory_type: str,
+        lesson_summary: str,
+        context_tags: list[str] | None = None,
+        payload: dict[str, Any] | None = None,
+        authority_weight: float = 1.0,
+        production_id: str | None = None,
+        universe_id: str | None = None,
+        model_id: str | None = None,
+        tenant_id: str = "tenant_owner",
+    ) -> Any:
+        from ayah.persistence.models import CreativeLearningMemoryRecord
+
+        rec = CreativeLearningMemoryRecord(
+            tenant_id=(tenant_id or "tenant_owner")[:64],
+            universe_id=universe_id,
+            production_id=production_id,
+            epistemic_category=(epistemic_category or "project_fact")[:32],
+            memory_type=(memory_type or "creative_decision")[:64],
+            model_id=(model_id[:128] if model_id else None),
+            context_tags_json=[t.strip().lower()[:64] for t in (context_tags or []) if t.strip()],
+            lesson_summary=lesson_summary,
+            payload_json=payload or {},
+            authority_weight=authority_weight,
+        )
+        self.session.add(rec)
+        self.session.flush()
+        return rec
+
+    def list_learning_memories(
+        self,
+        *,
+        tenant_id: str = "tenant_owner",
+        universe_id: str | None = None,
+        epistemic_category: str | None = None,
+        limit: int = 100,
+    ) -> list[Any]:
+        from ayah.persistence.models import CreativeLearningMemoryRecord
+
+        stmt = select(CreativeLearningMemoryRecord).where(
+            CreativeLearningMemoryRecord.tenant_id == tenant_id
+        )
+        if universe_id:
+            stmt = stmt.where(
+                (CreativeLearningMemoryRecord.universe_id == universe_id)
+                | (CreativeLearningMemoryRecord.universe_id.is_(None))
+            )
+        if epistemic_category:
+            stmt = stmt.where(CreativeLearningMemoryRecord.epistemic_category == epistemic_category)
+        stmt = stmt.order_by(
+            CreativeLearningMemoryRecord.authority_weight.desc(),
+            CreativeLearningMemoryRecord.created_at.desc(),
+        ).limit(limit)
+        return list(self.session.execute(stmt).scalars().all())
+
+    def save_story_graph_nodes(
+        self,
+        *,
+        production_id: str,
+        universe_id: str | None,
+        world_version: int,
+        nodes: list[dict[str, Any]],
+        contradictions: list[dict[str, Any]] | None = None,
+    ) -> None:
+        from sqlalchemy import delete
+        from ayah.persistence.models import StoryGraphEventRecord
+
+        self.session.execute(
+            delete(StoryGraphEventRecord).where(
+                StoryGraphEventRecord.production_id == production_id,
+                StoryGraphEventRecord.world_version == world_version,
+            )
+        )
+        by_node_contra: dict[str, list[dict[str, Any]]] = {}
+        for c in contradictions or []:
+            by_node_contra.setdefault(str(c.get("node_key", "")), []).append(c)
+
+        for n in nodes:
+            nk = str(n.get("node_key", "node_1"))[:128]
+            self.session.add(
+                StoryGraphEventRecord(
+                    universe_id=universe_id,
+                    production_id=production_id,
+                    world_version=world_version,
+                    node_key=nk,
+                    act_index=int(n.get("act_index", 1)),
+                    scene_index=int(n.get("scene_index", 1)),
+                    beat_index=int(n.get("beat_index", 1)),
+                    shot_index=int(n.get("shot_index", 1)),
+                    actor_ids_json=list(n.get("actor_ids", [])),
+                    location_id=str(n.get("location_id", ""))[:128],
+                    objective=str(n.get("objective", "")),
+                    action_text=str(n.get("action", "")),
+                    consequence_text=str(n.get("consequence", "")),
+                    causal_parent_keys_json=list(n.get("causal_parent_keys", [])),
+                    setup_payoff_json={
+                        "setup_key": n.get("setup_key", ""),
+                        "payoff_for_key": n.get("payoff_for_key", ""),
+                        "unresolved_conflict": n.get("unresolved_conflict", ""),
+                        "emotional_transition": n.get("emotional_transition", ""),
+                    },
+                    knowledge_delta_json={
+                        "character_knowledge_gain": n.get("character_knowledge_gain", {}),
+                        "required_character_knowledge": n.get("required_character_knowledge", {}),
+                        "audience_knowledge_gain": n.get("audience_knowledge_gain", []),
+                    },
+                    object_state_changes_json=dict(n.get("object_state_changes", {})),
+                    contradictions_json=by_node_contra.get(nk, []),
+                    epistemic_status=str(n.get("epistemic_status", "approved_canon"))[:32],
+                    source_citation=str(n.get("source_citation", ""))[:512],
+                )
+            )
+        self.session.flush()
+
+    def list_story_graph_nodes(
+        self, production_id: str | None = None, universe_id: str | None = None
+    ) -> list[Any]:
+        from ayah.persistence.models import StoryGraphEventRecord
+
+        stmt = select(StoryGraphEventRecord)
+        if production_id:
+            stmt = stmt.where(StoryGraphEventRecord.production_id == production_id)
+        elif universe_id:
+            stmt = stmt.where(StoryGraphEventRecord.universe_id == universe_id)
+        stmt = stmt.order_by(StoryGraphEventRecord.world_version.desc(), StoryGraphEventRecord.shot_index.asc())
+        return list(self.session.execute(stmt).scalars().all())
+
+    def upsert_visual_identity_record(
+        self,
+        *,
+        universe_id: str | None,
+        identity_key: str,
+        category: str,
+        canonical_name: str,
+        physical_geometry_spec: str,
+        surface_and_wardrobe_spec: str,
+        viewing_angles: list[str] | None = None,
+        approved_states: dict[str, Any] | None = None,
+        reference_paths: list[str] | None = None,
+        perceptual_signature: dict[str, Any] | None = None,
+        conditioning_prompt: str = "",
+    ) -> Any:
+        from ayah.persistence.models import EntityVisualIdentityRecord
+
+        ikey = (identity_key or "id_1")[:128]
+        cat_low = (category or "prop").lower()
+        if any(w in cat_low for w in ("vehicle", "coupe", "car", "auto", "tourer", "vessel")):
+            norm_cat = "vehicle"
+        elif any(w in cat_low for w in ("product", "device", "watch", "hardware")):
+            norm_cat = "product"
+        elif any(w in cat_low for w in ("character", "person", "protagonist", "driver", "speaker", "actor")):
+            norm_cat = "character"
+        elif any(w in cat_low for w in ("location", "environment", "setting", "exterior", "interior")):
+            norm_cat = "location"
+        else:
+            norm_cat = (category or "prop")[:32]
+        cname = (canonical_name or "Entity")[:255]
+
+        stmt = select(EntityVisualIdentityRecord).where(
+            EntityVisualIdentityRecord.universe_id == universe_id,
+            EntityVisualIdentityRecord.identity_key == ikey,
+        )
+        rec = self.session.execute(stmt).scalar_one_or_none()
+        if rec is None:
+            rec = EntityVisualIdentityRecord(
+                universe_id=universe_id,
+                identity_key=ikey,
+                category=norm_cat,
+                canonical_name=cname,
+                physical_geometry_spec=physical_geometry_spec,
+                surface_and_wardrobe_spec=surface_and_wardrobe_spec,
+                viewing_angles_json=viewing_angles or ["front_three_quarter", "profile", "wide_full_body"],
+                approved_states_json=approved_states or {},
+                reference_paths_json=reference_paths or [],
+                perceptual_signature_json=perceptual_signature or {},
+                conditioning_prompt=conditioning_prompt,
+            )
+            self.session.add(rec)
+        else:
+            rec.canonical_name = canonical_name or rec.canonical_name
+            rec.physical_geometry_spec = physical_geometry_spec or rec.physical_geometry_spec
+            rec.surface_and_wardrobe_spec = surface_and_wardrobe_spec or rec.surface_and_wardrobe_spec
+            if viewing_angles:
+                rec.viewing_angles_json = viewing_angles
+            if approved_states:
+                rec.approved_states_json = {**(rec.approved_states_json or {}), **approved_states}
+            if reference_paths:
+                rec.reference_paths_json = list(dict.fromkeys((rec.reference_paths_json or []) + reference_paths))
+            if perceptual_signature:
+                rec.perceptual_signature_json = perceptual_signature
+            if conditioning_prompt:
+                rec.conditioning_prompt = conditioning_prompt
+        self.session.flush()
+        return rec
+
+    def list_visual_identity_records(
+        self, universe_id: str | None = None, category: str | None = None, limit: int = 80
+    ) -> list[Any]:
+        from ayah.persistence.models import EntityVisualIdentityRecord
+
+        stmt = select(EntityVisualIdentityRecord)
+        if universe_id:
+            stmt = stmt.where(EntityVisualIdentityRecord.universe_id == universe_id)
+        if category:
+            stmt = stmt.where(EntityVisualIdentityRecord.category == category)
+        stmt = stmt.order_by(EntityVisualIdentityRecord.updated_at.desc()).limit(limit)
+        return list(self.session.execute(stmt).scalars().all())
+
+
+
+
+
+
 
 
 

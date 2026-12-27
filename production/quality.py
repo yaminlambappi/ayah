@@ -234,13 +234,14 @@ class QualityInspector:
         *,
         shot_plan: ShotPlanContract,
         production_mode: ProductionMode = ProductionMode.QURAN,
+        entity_anchor_paths: list[str | Path] | None = None,
         production_id: str | None = None,
         shot_id: str | None = None,
     ) -> CinematicReviewResult:
-        """Evaluates actual extracted video frames using the multimodal VISION_MODEL."""
+        """Evaluates actual rendered video clip + extracted frames + canonical entity anchors using VISION_MODEL."""
         vpath = Path(video_path)
         frames_dir = vpath.parent / "qa_frames"
-        frames = extract_sample_frames(vpath, frames_dir, num_frames=3)
+        frames = extract_sample_frames(vpath, frames_dir, num_frames=4)
         if not frames:
             res = CinematicReviewResult(
                 passed=False,
@@ -266,31 +267,61 @@ class QualityInspector:
             )
             return res
 
-        sys_prompt = (
-            "You are the Spiritual, Semantic & Cinematic Quality Assurance Lead of Ayah Studio. "
-            "Inspect the actual rendered video frames objectively against the shot plan's outward meaning (Zahir), "
-            "inward spiritual insight (Batin/Isharah), spiritual concepts, and visual storytelling justification. "
-            "Evaluate: (1) spiritual_relevance_score, (2) semantic_alignment_score, (3) emotional_depth_score, "
-            "(4) visual_storytelling_score (rejecting generic unmotivated scenery when purposeful action/metaphor is required), "
-            "(5) cinematic excellence (photorealism, composition, motion, lighting, continuity), and "
-            "(6) religious integrity (strictly rejecting any depiction of Allah, Prophets, Angels, or any implication that light/nature embodies Allah). "
-            "Also reject visible AI artifacts or unintended burned-in text."
-        )
-        review_prompt = (
-            f"Evaluate these 3 frames extracted from Shot {shot_plan.shot_index} "
-            f"(Mode: {production_mode.value}, Reference: {shot_plan.source_reference}).\n"
-            f"Intended Subject & Environment: {shot_plan.subject} in {shot_plan.environment}\n"
-            f"Zahir (Outward Meaning): {shot_plan.zahir_meaning}\n"
-            f"Batin & Isharah (Spiritual Insight): {shot_plan.batin_insight} | {shot_plan.isharah_indication}\n"
-            f"Spiritual Concepts: {', '.join(shot_plan.spiritual_concepts)}\n"
-            f"Visual Storytelling Justification: {shot_plan.visual_storytelling_justification}\n"
-            f"Intended Video Prompt: {shot_plan.video_generation_prompt}\n"
-            f"Quality Criteria: {shot_plan.quality_acceptance_criteria}\n"
-            f"Configured Quality Threshold: {self.settings.QUALITY_THRESHOLD}\n"
-            f"Score all dimensions (including spiritual_relevance_score, emotional_depth_score, visual_storytelling_score) between 0.0 and 1.0."
-        )
+        media_inputs: list[str | Path] = []
+        valid_anchors = [Path(ap) for ap in (entity_anchor_paths or []) if ap and Path(ap).exists()][:2]
+        media_inputs.extend(valid_anchors)
+        if vpath.exists() and vpath.stat().st_size <= 16 * 1024 * 1024:
+            media_inputs.append(vpath)
+        else:
+            media_inputs.extend(frames)
+
+        if production_mode == ProductionMode.QURAN:
+            sys_prompt = (
+                "You are the Spiritual, Semantic & Cinematic Quality Assurance Lead of Ayah Studio. "
+                "Inspect the actual rendered video frames objectively against the shot plan's outward meaning (Zahir), "
+                "inward spiritual insight (Batin/Isharah), spiritual concepts, and visual storytelling justification. "
+                "Strictly reject any depiction of Allah, Prophets, Angels, any implication that light/nature embodies Allah, "
+                "visible AI artifacts, or unintended burned-in text."
+            )
+            review_prompt = (
+                f"Evaluate Shot {shot_plan.shot_index} (Mode: quran, Reference: {shot_plan.source_reference}).\n"
+                f"Intended Subject & Environment: {shot_plan.subject} in {shot_plan.environment}\n"
+                f"Zahir: {shot_plan.zahir_meaning}\nBatin & Isharah: {shot_plan.batin_insight} | {shot_plan.isharah_indication}\n"
+                f"Visual Justification: {shot_plan.visual_storytelling_justification}\n"
+                f"Prompt: {shot_plan.video_generation_prompt}\nThreshold: {self.settings.QUALITY_THRESHOLD}\n"
+                f"Score all rubric dimensions objectively between 0.0 and 1.0."
+            )
+        else:
+            anchor_note = (
+                f"First {len(valid_anchors)} image(s) provided are CANONICAL ENTITY ANCHORS — verify that the character faces, wardrobe, or vehicle/product geometry in the video match them!"
+                if valid_anchors
+                else "Verify intra-shot subject identity stability."
+            )
+            dlg_note = (
+                f"Expected Spoken Dialogue on Camera: \"{shot_plan.dialogue_line}\" — critically inspect lip-sync alignment, vocal naturalness, and speaker framing."
+                if shot_plan.dialogue_line
+                else "Non-dialogue shot — verify natural diegetic foley/environmental sound and absence of unwanted speech or burned-in text."
+            )
+            sys_prompt = (
+                "You are a ruthless theatrical & commercial Film Quality Supervisor. Do NOT inflate scores. "
+                "Evaluate actual video motion, physics (wheel rotation, gravity, cloth/water inertia, object permanence), "
+                "human acting micro-expressions, identity match against canonical anchors, 180-degree camera framing, "
+                "audio realism, lip-sync accuracy, and absence of morphing or burned-in text."
+            )
+            review_prompt = (
+                f"Critically inspect Shot {shot_plan.shot_index} ({shot_plan.expected_duration_seconds}s).\n"
+                f"{anchor_note}\n{dlg_note}\n"
+                f"Subject & Environment: {shot_plan.subject} in {shot_plan.environment}\n"
+                f"Camera & Performance: {shot_plan.composition}, {shot_plan.camera_movement} | {shot_plan.performance_direction}\n"
+                f"Prompt: {shot_plan.video_generation_prompt}\n"
+                f"Score semantic_alignment_score, photorealism_score, visual_composition_score, motion_coherence_score, "
+                f"physics_realism_score, acting_believability_score, identity_consistency_score, audio_and_lipsync_score, "
+                f"lighting_consistency_score, temporal_continuity_score, artifact_avoidance_score (0.0-1.0). "
+                f"If passed=False or any dimension < 0.72, provide a concrete revised_video_prompt fixing the exact physical/visual defect."
+            )
+
         res = self.provider.inspect_multimodal(
-            media_paths=frames,
+            media_paths=media_inputs,
             prompt=review_prompt,
             schema_cls=CinematicReviewResult,
             system_instruction=sys_prompt,
@@ -298,9 +329,13 @@ class QualityInspector:
             shot_id=shot_id,
         )
 
-        weighted = res.compute_weighted_score()
+        weighted = (
+            res.compute_general_cinematic_score()
+            if production_mode == ProductionMode.GENERAL
+            else res.compute_weighted_score()
+        )
         res.overall_score = weighted
-        res.passed = bool(res.passed and weighted >= 0.68)
+        res.passed = bool(res.passed and weighted >= 0.70)
 
         # Enforce mandatory religious and technical pass/fail gates
         if self.settings.REJECT_VISIBLE_ARTIFACTS and res.has_visible_artifacts and weighted < 0.80:

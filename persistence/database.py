@@ -34,6 +34,13 @@ def get_engine(settings: Settings | None = None) -> Engine:
     global _ENGINE
     if _ENGINE is None:
         cfg = settings or get_settings()
+        if int(cfg.DB_PORT) == 3307:
+            try:
+                from ayah.scripts.ensure_isolated_mysql import ensure_isolated_mysql
+
+                ensure_isolated_mysql(cfg.DB_USERNAME, cfg.DB_PASSWORD)
+            except Exception:
+                pass
         _ENGINE = create_engine(
             cfg.sqlalchemy_database_uri,
             pool_size=cfg.DB_POOL_SIZE,

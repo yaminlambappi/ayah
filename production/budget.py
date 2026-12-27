@@ -68,7 +68,12 @@ class BudgetManager:
         ref_imgs = reference_image_count if self.settings.ENABLE_REFERENCE_IMAGES else 0
         image_cost = round(ref_imgs * float(img_pricing.get("usd_per_image", 0.039)), 4)
 
-        sec_rate = float(vid_pricing.get("usd_per_second", 0.15))
+        use_native_aud = bool(self.settings.ENABLE_NATIVE_VIDEO_AUDIO and production_mode == ProductionMode.GENERAL)
+        sec_rate = float(
+            vid_pricing.get("usd_per_second_with_audio", vid_pricing.get("usd_per_second", 0.15))
+            if use_native_aud
+            else vid_pricing.get("usd_per_second", 0.15)
+        )
         video_cost = round(net_video_seconds * sec_rate, 4)
 
         vision_cost = 0.0

@@ -9,9 +9,13 @@ from typing import Any
 
 from ayah.config import Settings, get_settings
 from ayah.contracts import (
+    AlternativeTreatmentContract,
+    AutonomousCreativeReasoningContract,
     CinematicReviewResult,
     CreativeBriefContract,
+    DepartmentCapabilitiesContract,
     ProductionMode,
+    RightsClearanceContract,
     ShotPlanContract,
     StoryboardContract,
     TechnicalReviewResult,
@@ -19,6 +23,7 @@ from ayah.contracts import (
     VisualIdentityContract,
 )
 from ayah.knowledge.spiritual import SPIRITUAL_CONCEPT_LEXICON, SpiritualExegesisManager
+from ayah.learning import CreativeLearningEngine
 from ayah.providers.vertex import VertexAIProvider
 
 logger = logging.getLogger("ayah.director")
@@ -89,9 +94,9 @@ MANDATORY EPISTEMIC & SPIRITUAL INTELLIGENCE ARCHITECTURE:
    - NEVER depict Prophets (including Adam, Ibrahim, Musa, Isa, Muhammad), Angels, or literal unseen realms (Jannah/Jahannam). When verses mention Prophets or Angels (such as Al-Baqarah 30-39), use symbolic earthly metaphors of stewardship, clay, water, light on mountain stone, and human humility without depicting any Prophet or Angel.
    - NEVER include visible text, calligraphy, or watermarks inside video prompts."""
 
-GENERAL_DIRECTOR_SYSTEM_PROMPT = """You are the Central AI Director of Ayah Studio.
-Your mission is to design cohesive, photorealistic, emotionally resonant cinematic productions (documentaries, nature films, educational storytelling, conceptual films).
-Maintain a unified visual identity, intentional camera movement, lens continuity, natural lighting, and realistic physical motion across all shots. Never include text or watermarks inside video prompts."""
+GENERAL_DIRECTOR_SYSTEM_PROMPT = """You are the Universal Autonomous Creative Director of Ayah Studio — operating an entire theatrical film production studio under one coherent creative authority.
+Synthesize Producer, Researcher, Screenwriter, Director, Casting, Production Design, Cinematography, Performance Direction, VFX Supervision, Sound Design, Dialogue/Voice Direction, Editing, Color Grading, and Quality Supervision.
+Never default to unmotivated landscape B-roll, meaningless slow motion, or generic AI spectacle. Every frame, lens choice, gesture, prop state, and cut must serve the complete film's dramatic intention and world continuity. Never include visible burned-in text or watermarks inside video prompts."""
 
 
 class CentralDirector:
@@ -105,6 +110,7 @@ class CentralDirector:
         self.settings = settings or get_settings()
         self.provider = provider or VertexAIProvider(self.settings)
         self.spiritual = SpiritualExegesisManager(self.settings, provider=self.provider)
+        self.learning = CreativeLearningEngine(self.settings)
 
     def plan_quran_production(
         self,
@@ -128,6 +134,7 @@ class CentralDirector:
         en_by_ayah = {v.ayah_number: v.english_translation for v in verse_segments}
         bn_by_ayah = {v.ayah_number: v.bengali_translation for v in verse_segments}
         tf_by_ayah = {v.ayah_number: v.tafsir_summary for v in verse_segments}
+        use_live = bool(getattr(self.settings, "LIVE_GENERATION_AUTHORIZED", False))
         overall_rag = self.spiritual.retrieve_hybrid_rag_for_range(
             surah_number=surah_number,
             ayah_start=verse_segments[0].ayah_number,
@@ -135,7 +142,7 @@ class CentralDirector:
             verse_texts_en=en_by_ayah,
             verse_texts_bn=bn_by_ayah,
             classical_tafsir=tf_by_ayah,
-            use_embeddings=True,
+            use_embeddings=use_live,
             top_k=8,
         )
 
@@ -239,13 +246,22 @@ class CentralDirector:
                 f"3. For EVERY ShotPlanContract in 'shots' (all {len(batch)} shots), populate zahir_meaning, batin_insight, isharah_indication, spiritual_concepts, spiritual_source_references, and visual_storytelling_justification (explaining why this specific visual action/metaphor/transformation embodies the verse's Zahir and Batin meaning rather than generic filler scenery).\n"
                 f"4. Every video_generation_prompt must be a rich, photorealistic cinematic description (camera lens, lighting, purposeful action/metaphor/transformation, smooth motion, zero text, zero depiction of Allah, Prophets, or Angels, and never implying light or nature embodies Allah)."
             )
-            sb_batch = self.provider.generate_structured(
-                prompt,
-                StoryboardContract,
-                system_instruction=QURAN_DIRECTOR_SYSTEM_PROMPT,
-                role="director",
-                production_id=production_id,
-            )
+            if use_live:
+                sb_batch = self.provider.generate_structured(
+                    prompt,
+                    StoryboardContract,
+                    system_instruction=QURAN_DIRECTOR_SYSTEM_PROMPT,
+                    role="director",
+                    production_id=production_id,
+                )
+            else:
+                sb_batch = self._compose_offline_quran_batch(
+                    surah_number=surah_number,
+                    surah_name_english=surah_name_english,
+                    batch=batch,
+                    overall_rag=overall_rag,
+                    total_audio_duration=total_audio_duration,
+                )
             if brief_contract is None:
                 brief_contract = sb_batch.creative_brief
                 if not brief_contract.spiritual_concepts_applied:
@@ -342,66 +358,416 @@ class CentralDirector:
             total_planned_duration_seconds=total_audio_duration,
         )
 
+    def assess_rights_and_clearance(
+        self, user_prompt: str, source_text: str = "", source_document_path: str | None = None
+    ) -> RightsClearanceContract:
+        low = f"{user_prompt}\n{source_text[:2000]}".lower()
+        blockers: list[str] = []
+        if any(p in low for p in ("reconstruct christopher nolan", "copy the exact scene from", "pirated screenplay", "deepfake celebrity")):
+            blockers.append("Protected modern film reconstruction, unauthorized likeness, or copyrighted screenplay copying is prohibited.")
+        blockers.extend(enforce_religious_prompt_guardrails(user_prompt, self.settings))
+        if blockers:
+            return RightsClearanceContract(cleared=False, source_classification="restricted_blocked", blocking_issues=blockers)
+        if any(k in low for k in ("public-domain", "public domain", "homer", "shakespeare", "ancient", "gutenberg")):
+            return RightsClearanceContract(
+                cleared=True, source_classification="public_domain",
+                attribution_notice="Original cinematic adaptation from verified public-domain source material.",
+            )
+        if any(k in low for k in ("commercial", "concept", "automotive", "bmw", "brand", "vehicle")):
+            return RightsClearanceContract(
+                cleared=True, source_classification="concept_commercial_study",
+                attribution_notice="Independent speculative concept cinema study using authorized product design references.",
+                disclaimer_required="Speculative Concept Film — Not an official commissioned advertisement or manufacturer endorsement.",
+            )
+        if source_document_path or source_text.strip():
+            return RightsClearanceContract(
+                cleared=True, source_classification="authorized_document",
+                attribution_notice=f"Grounded in authorized source material ({source_document_path or 'supplied text'}).",
+            )
+        return RightsClearanceContract(cleared=True, source_classification="original", attribution_notice="Original screenplay and visual direction.")
+
+    def _removed_legacy_treatments(self) -> None:
+        pass
+
+    def develop_autonomous_creative_reasoning(
+        self,
+        *,
+        user_prompt: str,
+        target_duration_seconds: float,
+        source_text: str = "",
+        source_document_path: str | None = None,
+        universe_id: str | None = None,
+        max_budget_usd: float = 25.0,
+        production_id: str | None = None,
+    ) -> AutonomousCreativeReasoningContract:
+        from ayah.screenplay_composer import synthesize_dynamic_creative_reasoning
+
+        rights = self.assess_rights_and_clearance(user_prompt, source_text, source_document_path)
+        guidance = self.learning.retrieve_relevant_guidance(query_text=user_prompt, universe_id=universe_id)
+        dyn_res = synthesize_dynamic_creative_reasoning(
+            settings=self.settings,
+            provider=self.provider,
+            user_prompt=user_prompt,
+            target_duration_seconds=target_duration_seconds,
+            source_text=source_text,
+            source_document_path=source_document_path,
+            rights=rights,
+            guidance=guidance,
+            max_budget_usd=max_budget_usd,
+            production_id=production_id,
+        )
+        if bool(getattr(self.settings, "LIVE_GENERATION_AUTHORIZED", False)) and rights.cleared:
+            try:
+                live_prompt = (
+                    f"Develop dynamic autonomous creative reasoning for:\n"
+                    f"User Intention: {user_prompt}\n"
+                    f"Duration: {target_duration_seconds}s | Budget Cap: ${max_budget_usd:.2f}\n"
+                    f"Baseline Research & Thesis: {dyn_res.deep_intention}\n"
+                    f"Retrieved Guidance: {dyn_res.research_grounding}\n"
+                    f"Synthesize 3 genuinely distinct candidate_treatments, evaluate them objectively, select the strongest, "
+                    f"and populate all 14 integrated department plans avoiding generic AI visual clichés."
+                )
+                live_res = self.provider.generate_structured(
+                    live_prompt,
+                    AutonomousCreativeReasoningContract,
+                    system_instruction=GENERAL_DIRECTOR_SYSTEM_PROMPT,
+                    role="reasoning",
+                    production_id=production_id,
+                )
+                live_res.rights_clearance = rights
+                if not live_res.candidate_treatments:
+                    live_res.candidate_treatments = list(dyn_res.candidate_treatments)
+                if not live_res.selected_treatment_id and live_res.candidate_treatments:
+                    live_res.selected_treatment_id = live_res.candidate_treatments[0].treatment_id
+                if not live_res.departments.selected_techniques:
+                    live_res.departments.selected_techniques = list(dyn_res.departments.selected_techniques)
+                for dept_field in DepartmentCapabilitiesContract.model_fields:
+                    if dept_field != "selected_techniques" and not getattr(live_res.departments, dept_field, ""):
+                        setattr(live_res.departments, dept_field, getattr(dyn_res.departments, dept_field, ""))
+                return live_res
+            except Exception as exc:
+                logger.warning("Live creative reasoning fallback to dynamic compositional director: %s", exc)
+        return dyn_res
+
+
+
     def plan_general_production(
         self,
         *,
         user_prompt: str,
         target_duration_seconds: float = 16.0,
         production_id: str | None = None,
+        source_text: str = "",
+        source_document_path: str | None = None,
+        universe_id: str | None = None,
+        max_budget_usd: float = 25.0,
     ) -> StoryboardContract:
-        """Plans a general-purpose cinematic production segmented into hierarchical shots."""
+        """Plans any-duration general cinema hierarchically (Acts -> Sequences -> Scenes -> Dramatic Beats -> Shots)."""
+        from ayah.screenplay_composer import compute_dynamic_shot_schedule
+
         max_dur = self.settings.effective_max_duration_seconds
         if max_dur is not None and target_duration_seconds > max_dur:
             raise ValueError(
                 f"Requested duration ({target_duration_seconds}s) exceeds MAX_VIDEO_DURATION_SECONDS ({max_dur}s)."
             )
 
-        clip_dur = float(self.settings.TARGET_SHOT_DURATION_SECONDS or 8)
-        shot_count = max(1, math.ceil(target_duration_seconds / clip_dur))
-        batch_size = 12
-        brief_contract: CreativeBriefContract | None = None
-        all_shots: list[ShotPlanContract] = []
-
-        for b_start in range(0, shot_count, batch_size):
-            b_end = min(shot_count, b_start + batch_size)
-            indices = list(range(b_start + 1, b_end + 1))
-            prompt = (
-                f"Design a cohesive cinematic production storyboard for the following request:\n"
-                f"User Instruction: {user_prompt}\n"
-                f"Total Production Duration: {target_duration_seconds}s ({shot_count} shots total, {clip_dur}s each).\n"
-                f"Generate Shots {indices[0]} through {indices[-1]} (shot_index in {indices}).\n"
-                f"Organize hierarchically into Chapters (every 8 shots), Sequences (every 4 shots), and Scenes.\n"
-                f"Ensure every video_generation_prompt is photorealistic, specifies lens, camera movement, lighting, and atmosphere, and forbids visible text or watermarks."
-            )
-            sb_batch = self.provider.generate_structured(
-                prompt,
-                StoryboardContract,
-                system_instruction=GENERAL_DIRECTOR_SYSTEM_PROMPT,
-                role="director",
-                production_id=production_id,
-            )
-            if brief_contract is None:
-                brief_contract = sb_batch.creative_brief
-                brief_contract.production_mode = ProductionMode.GENERAL
-
-            by_idx = {s.shot_index: s for s in sb_batch.shots}
-            for k, s_idx in enumerate(indices):
-                shot = by_idx.get(s_idx) or (
-                    sb_batch.shots[k] if k < len(sb_batch.shots) else sb_batch.shots[-1].model_copy(deep=True)
-                )
-                shot.shot_index = s_idx
-                shot.chapter_index = max(1, (s_idx - 1) // 8 + 1)
-                shot.sequence_index = max(1, (s_idx - 1) // 4 + 1)
-                shot.scene_index = s_idx
-                shot.expected_duration_seconds = clip_dur
-                all_shots.append(shot)
-
-        assert brief_contract is not None
-        return StoryboardContract(
-            creative_brief=brief_contract,
-            shots=all_shots,
-            total_planned_duration_seconds=round(shot_count * clip_dur, 2),
+        reasoning = self.develop_autonomous_creative_reasoning(
+            user_prompt=user_prompt,
+            target_duration_seconds=target_duration_seconds,
+            source_text=source_text,
+            source_document_path=source_document_path,
+            universe_id=universe_id,
+            max_budget_usd=max_budget_usd,
+            production_id=production_id,
         )
+        if not reasoning.rights_clearance.cleared:
+            raise ValueError(
+                f"Rights / Integrity Clearance Blocked Production: {'; '.join(reasoning.rights_clearance.blocking_issues)}"
+            )
+
+        winner = next(
+            (c for c in reasoning.candidate_treatments if c.treatment_id == reasoning.selected_treatment_id),
+            reasoning.candidate_treatments[0],
+        )
+        if production_id:
+            from ayah.persistence.database import session_scope
+            from ayah.persistence.repositories import WorldAndLearningRepository
+
+            with session_scope(self.settings) as session:
+                WorldAndLearningRepository(session).save_creative_treatment(
+                    production_id=production_id,
+                    intention={"deep_intention": reasoning.deep_intention, "audience": reasoning.audience_profile},
+                    candidates=[c.model_dump(mode="json") for c in reasoning.candidate_treatments],
+                    selected_treatment=winner.model_dump(mode="json"),
+                    departments=reasoning.departments.model_dump(mode="json"),
+                    rights_clearance=reasoning.rights_clearance.model_dump(mode="json"),
+                )
+            self.learning.record_creative_decision(
+                production_id=production_id,
+                universe_id=universe_id,
+                decision_summary=reasoning.selection_justification,
+                tags=reasoning.departments.selected_techniques,
+            )
+
+        sel_techs = reasoning.departments.selected_techniques or ["ambient", "natural_cinema", winner.treatment_id, "dramatic_narrative"]
+        domain_tag = sel_techs[3] if len(sel_techs) >= 4 else "dramatic_narrative"
+        shot_durations = compute_dynamic_shot_schedule(
+            target_duration_seconds=target_duration_seconds,
+            domain=domain_tag,
+            treatment_id=winner.treatment_id,
+        )
+        shot_count = len(shot_durations)
+        per_shot_dur = round(target_duration_seconds / max(1, shot_count), 3)
+
+        base_sb = self._compose_offline_hierarchical_storyboard(
+            user_prompt=user_prompt,
+            target_duration_seconds=target_duration_seconds,
+            shot_count=shot_count,
+            per_shot_dur=per_shot_dur,
+            shot_durations=shot_durations,
+            source_text=source_text,
+            source_document_path=source_document_path,
+            reasoning=reasoning,
+            winner=winner,
+        )
+        if not bool(getattr(self.settings, "LIVE_GENERATION_AUTHORIZED", False)):
+            return base_sb
+
+        return self._refine_live_general_storyboard(
+            base_sb=base_sb,
+            user_prompt=user_prompt,
+            target_duration_seconds=target_duration_seconds,
+            shot_count=shot_count,
+            domain_tag=domain_tag,
+            reasoning=reasoning,
+            winner=winner,
+            production_id=production_id,
+        )
+
+    def _refine_live_general_storyboard(
+        self,
+        *,
+        base_sb: StoryboardContract,
+        user_prompt: str,
+        target_duration_seconds: float,
+        shot_count: int,
+        domain_tag: str,
+        reasoning: AutonomousCreativeReasoningContract,
+        winner: AlternativeTreatmentContract,
+        production_id: str | None = None,
+    ) -> StoryboardContract:
+        from pydantic import BaseModel, ConfigDict, Field
+
+        class _LiveShotRefinement(BaseModel):
+            model_config = ConfigDict(extra="ignore")
+            shot_index: int
+            subject: str
+            environment: str
+            composition: str
+            camera_angle: str
+            camera_movement: str
+            lens_characteristics: str
+            lighting: str
+            physical_movement: str
+            performance_direction: str
+            spoken_speaker: str = ""
+            spoken_dialogue_line: str = ""
+            diegetic_audio_cues: str = ""
+            video_generation_prompt: str
+
+        class _LiveStoryboardRefinementBatch(BaseModel):
+            model_config = ConfigDict(extra="ignore")
+            title: str
+            logline: str
+            shots: list[_LiveShotRefinement] = Field(default_factory=list)
+
+        techs = list(reasoning.departments.selected_techniques or [])
+        sound_prof = techs[0] if len(techs) >= 1 else ("natural_silent_drama" if "silent" in domain_tag else ("luxury_commercial" if "commercial" in domain_tag else "ambient"))
+        color_prof = techs[1] if len(techs) >= 2 else "natural_cinema"
+        low_p = user_prompt.lower()
+        is_sil = domain_tag == "silent_visual_drama" or bool(
+            re.search(r"\b(?:without|no|zero)\s+(?:\w+\s+){0,2}(?:dialogue|speech|words)\b|\bsilent\b", low_p)
+        )
+        is_dlg = (not is_sil) and (
+            domain_tag == "dialogue_drama"
+            or any(k in low_p for k in ("dialogue", "two-character", "two characters", "conversation", "argument"))
+        )
+
+        audio_rule = (
+            "TWO-CHARACTER LIP-SYNC DIALOGUE: Each shot MUST feature natural spoken dialogue by STRICTLY ONE on-camera speaker (alternating speakers on a strict 180-degree axis). Keep spoken_dialogue_line concise (5-10 words max so speech completes cleanly with breathing room). Explicitly state the single speaking character's name and vocal register, and state that every other visible character keeps their mouth completely closed and silent throughout the shot. Pure acoustic room tone and rain/foley ONLY — strictly NO background music, NO synth drone, NO subtitles/text."
+            if is_dlg
+            else (
+                "SILENT HUMAN DRAMA: Zero spoken words. Communicate emotion strictly through subtle acting, micro-expressions, hands/props, and natural diegetic foley/weather sounds in video_generation_prompt (zero music, zero synth drone, zero text)."
+                if is_sil
+                else "COMMERCIAL / CINEMATIC FOLEY: Embed realistic physical foley & environmental acoustics in video_generation_prompt (e.g. crisp tire-on-wet-asphalt water spray, electric drivetrain hum, tactile cabin switchgear click, zero spoken words unless requested, zero synth drone, zero burned-in text or logos)."
+            )
+        )
+        for b_start in range(0, shot_count, 10):
+            batch_base = base_sb.shots[b_start : min(shot_count, b_start + 10)]
+            outline = "\n".join(
+                f"- Shot {bs.shot_index} ({bs.expected_duration_seconds}s, {bs.spatial_camera_spec.shot_size}, "
+                f"axis={bs.spatial_camera_spec.screen_direction_axis}, eyeline={bs.spatial_camera_spec.eyeline_vector}): "
+                f"{bs.dramatic_beat_purpose} | {bs.observable_action}"
+                for bs in batch_base
+            )
+            prompt = (
+                f"Direct a photorealistic theatrical storyboard for:\nUser Prompt: {user_prompt}\n"
+                f"Treatment: {winner.title} — {winner.creative_angle}\nGrammar: {winner.visual_grammar}\n"
+                f"Audio Mandate: {audio_rule}\nDuration: {target_duration_seconds}s ({shot_count} shots).\n"
+                f"Shots:\n{outline}\n"
+                f"CRITICAL CONTINUITY & PHYSICS RULES:\n"
+                f"1. Maintain strict LEFT-TO-RIGHT screen direction (vehicles/subjects face and move camera-right across exterior AND interior cuts; use steady parallel lateral tracking without orbiting around moving vehicles so exterior background streams naturally right-to-left; in two-character scenes lock Character A frame-left facing camera-right and Character B frame-right facing camera-left across all shots).\n"
+                f"2. Match interior upholstery/cabin color, desk lamp metal finish (e.g. warm brushed brass throughout), telephone placement, and exterior time-of-day identically across all cuts.\n"
+                f"3. Keep vehicle/study windows fully closed with rain-beaded glass reflections during rain/storm scenes; forbid brand badges/emblems unless authorized.\n"
+                f"4. Prevent symmetrical anatomy/wardrobe hallucinations: FORBID wristwatches and bracelets completely ('sleeves down to wristbone, bare wrists with zero watches'); require a fastened black shoulder seatbelt across the driver's chest in vehicle cabin shots; lock exact facial hair state across every shot and use simple natural five-fingered hand trajectories.\n"
+                f"5. Never include burned-in text, subtitles, or watermarks."
+            )
+            try:
+                live_batch = self.provider.generate_structured(
+                    prompt, _LiveStoryboardRefinementBatch,
+                    system_instruction=GENERAL_DIRECTOR_SYSTEM_PROMPT, role="director", production_id=production_id,
+                )
+                self._apply_live_shot_refinements(
+                    base_sb=base_sb, batch_base=batch_base, live_batch=live_batch,
+                    b_start=b_start, shot_count=shot_count, color_prof=color_prof,
+                    sound_prof=sound_prof, is_dlg=is_dlg, is_sil=is_sil,
+                )
+            except Exception as exc:
+                logger.warning("Live storyboard batch refinement fallback: %s", exc)
+        return base_sb
+
+    def _apply_live_shot_refinements(
+        self,
+        *,
+        base_sb: StoryboardContract,
+        batch_base: list[ShotPlanContract],
+        live_batch: Any,
+        b_start: int,
+        shot_count: int,
+        color_prof: str,
+        sound_prof: str,
+        is_dlg: bool,
+        is_sil: bool,
+    ) -> None:
+        from ayah.contracts import DialogueCueSpec
+
+        if b_start == 0 and getattr(live_batch, "title", ""):
+            base_sb.creative_brief.title = live_batch.title[:120]
+            if getattr(live_batch, "logline", ""):
+                base_sb.creative_brief.logline = live_batch.logline[:280]
+        ref_by_idx = {r.shot_index: r for r in live_batch.shots}
+        for k, bs in enumerate(batch_base):
+            r = ref_by_idx.get(bs.shot_index) or (live_batch.shots[k] if k < len(live_batch.shots) else None)
+            if r is None:
+                continue
+            bs.subject = r.subject or bs.subject
+            bs.environment = r.environment or bs.environment
+            bs.composition = r.composition or bs.composition
+            bs.camera_angle = r.camera_angle or bs.camera_angle
+            bs.camera_movement = r.camera_movement or bs.camera_movement
+            bs.lens_characteristics = r.lens_characteristics or bs.lens_characteristics
+            bs.lighting = r.lighting or bs.lighting
+            bs.physical_movement = r.physical_movement or bs.physical_movement
+            bs.performance_direction = r.performance_direction or bs.performance_direction
+            if r.video_generation_prompt and len(r.video_generation_prompt.strip()) >= 20:
+                bs.video_generation_prompt = r.video_generation_prompt.strip()
+            if is_dlg and r.spoken_dialogue_line.strip():
+                spk = r.spoken_speaker.strip() or f"Speaker {(bs.shot_index - 1) % 2 + 1}"
+                ln_txt = r.spoken_dialogue_line.strip().strip('"')
+                bs.dialogue_line = ln_txt
+                bs.speaker_id = re.sub(r"[^a-z0-9]+", "_", spk.lower()).strip("_")
+                bs.audio_spec.dialogue_cues = [
+                    DialogueCueSpec(
+                        speaker_id=bs.speaker_id, speaker_name=spk,
+                        voice_name="Charon" if bs.shot_index % 2 == 1 else "Aoede",
+                        line_text=ln_txt, delivery_subtext=bs.performance_direction[:90],
+                        start_offset_seconds=0.4, duration_seconds=max(1.8, bs.expected_duration_seconds - 0.8),
+                        sync_mode="veo_native_lipsync",
+                    )
+                ]
+                if ln_txt[:16] not in bs.video_generation_prompt:
+                    bs.video_generation_prompt = (
+                        f"{bs.video_generation_prompt.rstrip('. ')}. SINGLE SPEAKER ONLY: ONLY {spk} moves their lips and speaks naturally on camera with accurate lip-sync: "
+                        f"\"{ln_txt}\"; any other person in frame keeps their mouth completely closed and silent. Pure acoustic room tone and steady rain foley only, strictly no background music, no synth drone, no subtitles or text."
+                    )
+                elif "single speaker" not in bs.video_generation_prompt.lower():
+                    bs.video_generation_prompt = (
+                        f"{bs.video_generation_prompt.rstrip('. ')}. SINGLE SPEAKER ONLY: ONLY {spk} speaks (\"{ln_txt}\") while any other visible character stays completely silent with mouth closed; strictly no musical drone."
+                    )
+            elif is_sil:
+                bs.dialogue_line = ""
+                bs.audio_spec.dialogue_cues = []
+                if "no dialogue" not in bs.video_generation_prompt.lower() and "silent" not in bs.video_generation_prompt.lower():
+                    bs.video_generation_prompt = (
+                        f"{bs.video_generation_prompt.rstrip('. ')}. Diegetic sound only ({r.diegetic_audio_cues.strip() or 'natural room tone and weather foley'}), "
+                        f"zero spoken dialogue, no background music, no text."
+                    )
+            elif r.diegetic_audio_cues.strip() and "sound" not in bs.video_generation_prompt.lower():
+                bs.video_generation_prompt = (
+                    f"{bs.video_generation_prompt.rstrip('. ')}. Crisp realistic foley sound: {r.diegetic_audio_cues.strip()}, no spoken words, no text."
+                )
+            self._assign_hierarchy_to_shot(bs, bs.shot_index, shot_count, bs.expected_duration_seconds, color_prof, sound_prof)
+
+    def _assign_hierarchy_to_shot(
+        self,
+        shot: ShotPlanContract,
+        s_idx: int,
+        shot_count: int,
+        per_shot_dur: float,
+        color_prof: str,
+        sound_prof: str,
+    ) -> None:
+        from ayah.screenplay_composer import assign_hierarchy_to_shot
+
+        assign_hierarchy_to_shot(shot, s_idx, shot_count, per_shot_dur, color_prof, sound_prof)
+
+    def _compose_offline_quran_batch(
+        self,
+        *,
+        surah_number: int,
+        surah_name_english: str,
+        batch: list[dict[str, Any]],
+        overall_rag: dict[str, Any],
+        total_audio_duration: float,
+    ) -> StoryboardContract:
+        from ayah.screenplay_composer import compose_offline_quran_batch
+
+        return compose_offline_quran_batch(
+            surah_number=surah_number,
+            surah_name_english=surah_name_english,
+            batch=batch,
+            overall_rag=overall_rag,
+            total_audio_duration=total_audio_duration,
+        )
+
+    def _compose_offline_hierarchical_storyboard(
+        self,
+        *,
+        user_prompt: str,
+        target_duration_seconds: float,
+        shot_count: int,
+        per_shot_dur: float,
+        shot_durations: list[float] | None = None,
+        source_text: str = "",
+        source_document_path: str | None = None,
+        reasoning: AutonomousCreativeReasoningContract,
+        winner: AlternativeTreatmentContract,
+    ) -> StoryboardContract:
+        from ayah.screenplay_composer import compose_offline_hierarchical_storyboard
+
+        return compose_offline_hierarchical_storyboard(
+            user_prompt=user_prompt,
+            target_duration_seconds=target_duration_seconds,
+            shot_count=shot_count,
+            per_shot_dur=per_shot_dur,
+            shot_durations=shot_durations,
+            source_text=source_text,
+            source_document_path=source_document_path,
+            reasoning=reasoning,
+            winner=winner,
+        )
+
+
 
     def evaluate_shot_and_decide_retry(
         self,

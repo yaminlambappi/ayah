@@ -230,31 +230,9 @@ body.sidebar-collapsed #studio_sidebar_col button {
     color: #e2e8f0 !important;
 }
 
-/* Custom Tab Navigation Strip */
-#studio_tabs [role="tablist"], #studio_tabs > .tab-nav {
-    background: rgba(10, 13, 20, 0.94) !important;
-    border: 1px solid rgba(255, 255, 255, 0.09) !important;
-    border-radius: 13px !important;
-    padding: 5px !important;
-    margin-bottom: 14px !important;
-    gap: 5px !important;
-    flex-wrap: wrap !important;
-}
-#studio_tabs [role="tab"], #studio_tabs > .tab-nav button {
-    border: 1px solid transparent !important;
-    border-radius: 9px !important;
-    color: #cbd5e1 !important;
-    font-family: var(--font-display) !important;
-    font-weight: 600 !important;
-    font-size: 0.81rem !important;
-    padding: 8px 13px !important;
-    transition: all 0.18s ease !important;
-}
-#studio_tabs [role="tab"][aria-selected="true"], #studio_tabs > .tab-nav button.selected {
-    background: linear-gradient(135deg, rgba(212, 168, 83, 0.24), rgba(16, 185, 129, 0.14)) !important;
-    color: #f3d078 !important;
-    border-color: rgba(212, 168, 83, 0.5) !important;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35) !important;
+/* Hide duplicate top tab bar in Gradio 5 & 6 — single clean left navigation rail only (Section 20) */
+#studio_tabs [role="tablist"], #studio_tabs .tab-nav, #studio_tabs .tab-wrapper {
+    display: none !important;
 }
 
 /* Hero Command Header */
@@ -424,16 +402,23 @@ GENERAL_STYLE_CHOICES: list[tuple[str, str]] = [
 ]
 
 GENERAL_DURATION_CHOICES: list[tuple[str, float]] = [
-    ("Automatic AI Director Pacing (16 Seconds · 2 Shots)", 16.0),
-    ("8 Seconds — Single Shot Cinema (1 Shot)", 8.0),
-    ("16 Seconds — Two-Shot Sequence (2 Shots)", 16.0),
-    ("24 Seconds — Three-Shot Short Film (3 Shots)", 24.0),
-    ("32 Seconds — Four-Shot Narrative (4 Shots)", 32.0),
-    ("48 Seconds — Extended Six-Shot Film (6 Shots)", 48.0),
+    ("Automatic Director Pacing (16s · 2 Shots)", 16.0),
+    ("15 Seconds — Commercial Teaser", 15.0),
+    ("45 Seconds — Premium Commercial (6 Shots)", 45.0),
+    ("90 Seconds — Narrative Short Film", 90.0),
+    ("3 Minutes (180s) — Dramatic Short", 180.0),
+    ("15 Minutes (900s) — Theatrical Adaptation", 900.0),
+    ("60 Minutes (3600s) — Feature Documentary", 3600.0),
+    ("120 Minutes (7200s) — Two-Hour Feature / Documentary", 7200.0),
+    ("Custom Practical Duration (Use Custom Seconds Input)", -1.0),
 ]
 
 GENERAL_AUDIO_CHOICES: list[tuple[str, str]] = [
-    ("Natural Ambient Soundscape (Warm Harmonic Bed · -16 LUFS)", "ambient"),
+    ("Autonomous Sound Director (Adapts Foley, Atmosphere or Score to Film)", "auto"),
+    ("Natural Silent-Drama Foley & Room Tone (Zero Dialogue, Zero Music)", "natural_silent_drama"),
+    ("Luxury Precision Acoustic & Harmonic Pulse (-16 LUFS)", "luxury_commercial"),
+    ("Epic Elemental & Orchestral Pedal Atmosphere (-16 LUFS)", "epic_orchestral_atmosphere"),
+    ("Warm Natural Ambient Soundscape (-16 LUFS)", "ambient"),
     ("Silent Master Track (Video Only)", "silent"),
 ]
 
@@ -511,10 +496,9 @@ def get_production_selector_choices(
             sorted_runs = sorted(
                 runs,
                 key=lambda r: (
-                    0 if r.id == "54330119-06c7-477c-86c9-a29079861688" else 1,
                     0 if (r.state == "completed" and r.final_video_path and Path(r.final_video_path).exists()) else 1,
-                    0 if r.production_mode == "quran" else 1,
-                    -(r.total_duration_seconds or 0.0),
+                    0 if r.production_mode == "general" else 1,
+                    -(r.created_at.timestamp() if r.created_at else 0.0),
                 ),
             )
             for r in sorted_runs:
@@ -546,37 +530,31 @@ def render_sidebar_header_html() -> str:
     return f"""
     <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 4px 12px 4px;border-bottom:1px solid rgba(255,255,255,0.08);margin-bottom:10px;">
       <div style="display:flex;align-items:center;gap:10px;overflow:hidden;">
-        <div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#d4a853,#059669);display:flex;align-items:center;justify-content:center;color:#050608;font-weight:900;box-shadow:0 4px 14px rgba(212,168,83,0.3);flex-shrink:0;">
-          {_svg_icon("sparkles", "#050608", 18)}
+        <div style="width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#d4a853,#38bdf8);display:flex;align-items:center;justify-content:center;color:#050608;font-weight:900;flex-shrink:0;">
+          {_svg_icon("film", "#050608", 18)}
         </div>
         <div class="sidebar-hide-on-collapse">
           <div style="font-family:var(--font-display);font-weight:700;font-size:0.95rem;color:#f8fafc;letter-spacing:-0.01em;line-height:1.1;">AYAH STUDIO</div>
-          <div style="font-family:var(--font-mono);font-size:0.65rem;color:#d4a853;letter-spacing:0.06em;text-transform:uppercase;margin-top:2px;">Agentic Cinema OS</div>
+          <div style="font-size:0.68rem;color:#94a3b8;margin-top:2px;">Autonomous Cinema</div>
         </div>
       </div>
-      <button type="button" title="Collapse / Expand Navigation Rail"
+      <button type="button" title="Collapse / Expand Navigation"
         onclick="document.body.classList.toggle('sidebar-collapsed');"
         style="width:28px !important;height:28px !important;min-width:28px !important;padding:0 !important;margin:0 !important;border-radius:8px !important;background:rgba(255,255,255,0.05) !important;border:1px solid rgba(255,255,255,0.12) !important;color:#cbd5e1 !important;display:flex !important;align-items:center !important;justify-content:center !important;cursor:pointer !important;font-size:0.85rem !important;">
         ⇄
       </button>
-    </div>
-    <div class="sidebar-hide-on-collapse" style="font-family:var(--font-mono);font-size:0.66rem;color:#64748b;text-transform:uppercase;letter-spacing:0.08em;padding:2px 6px 6px 6px;">
-      Studio Command Modules
     </div>
     """
 
 
 def render_sidebar_footer_html(cfg: Settings | None = None) -> str:
     s = cfg or get_settings()
+    live_lbl = "Live Generation Authorized" if bool(getattr(s, "LIVE_GENERATION_AUTHORIZED", False)) else "Zero-Spend Studio Mode"
     return f"""
     <div class="sidebar-hide-on-collapse" style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);font-size:0.74rem;color:#94a3b8;">
-      <div style="background:rgba(5,6,8,0.75);border:1px solid rgba(16,185,129,0.3);border-radius:11px;padding:10px 12px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;">
-          <span style="font-family:var(--font-mono);font-size:0.68rem;color:#34d399;font-weight:700;">● ONLINE · PORT {s.PORT}</span>
-          <span style="font-family:var(--font-mono);font-size:0.66rem;color:#f3d078;">RBAC: OWNER</span>
-        </div>
-        <div style="margin-top:6px;font-size:0.72rem;color:#cbd5e1;font-weight:600;">Yamin · Executive Director</div>
-        <div style="margin-top:3px;font-family:var(--font-mono);font-size:0.66rem;color:#64748b;">Tenant: tenant_owner · 24fps · -16 LUFS</div>
+      <div style="background:rgba(5,6,8,0.65);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:9px 11px;">
+        <div style="font-size:0.72rem;color:#e2e8f0;font-weight:600;">Creative Director Ready</div>
+        <div style="margin-top:3px;font-size:0.68rem;color:#94a3b8;">{live_lbl} · Budget Cap ${s.MAX_PRODUCTION_COST_USD:.0f}</div>
       </div>
     </div>
     """
@@ -586,42 +564,40 @@ def render_hero_banner_html() -> str:
     return f"""
     <div class="studio-hero">
       <div style="display:flex;align-items:center;gap:16px;">
-        <div style="width:46px;height:46px;border-radius:13px;background:linear-gradient(135deg,rgba(212,168,83,0.24),rgba(16,185,129,0.18));border:1px solid rgba(212,168,83,0.45);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
-          {_svg_icon("film", "#f3d078", 22)}
+        <div style="width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,rgba(212,168,83,0.22),rgba(56,189,248,0.18));border:1px solid rgba(212,168,83,0.4);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          {_svg_icon("film", "#f3d078", 21)}
         </div>
         <div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span style="font-family:var(--font-mono);font-size:0.68rem;color:#34d399;text-transform:uppercase;letter-spacing:0.08em;font-weight:700;">● Autonomous Cinematic Intelligence</span>
-            <span style="color:#475569;">·</span>
-            <span style="font-family:var(--font-mono);font-size:0.68rem;color:#d4a853;text-transform:uppercase;letter-spacing:0.06em;">Zahir · Batin · Isharah Exegesis Engine</span>
-          </div>
-          <h1>Ayah Studio — Autonomous Cinematic Production Studio</h1>
-          <p>Produce reverent Quranic Tadabbur films with verified Uthmani script, authentic human recitations &amp; classical spiritual exegesis, or general 24fps cinema powered by Google Vertex AI.</p>
+          <h1>Universal Autonomous Filmmaking Studio</h1>
+          <p>Describe your imagination in plain language — your Creative Director develops the story, persistent characters &amp; worlds, cinematography, sound, and finished film.</p>
         </div>
-      </div>
-      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
-        <div class="studio-badge-gold">Vertex AI · Veo 3.1 · 24fps Cinema</div>
-        <div style="font-family:var(--font-mono);font-size:0.69rem;color:#94a3b8;">MySQL 8 UTF8MB4 · GCS Durable · -16 LUFS Master</div>
       </div>
     </div>
     """
 
 
-def render_step_banner_html() -> str:
-    steps = [
-        ("01", "Production Mode", "Sacred Quran Tadabbur or General Film"),
-        ("02", "Content & Audio", "Surah, Ayahs & Authentic Reciter"),
-        ("03", "AI Direction", "Visual Style, Quality & Budget Cap"),
-        ("04", "Spiritual & Cost Plan", "Zahir · Batin · Isharah & USD Reserve"),
-        ("05", "Autonomous Launch", "Preview, Storyboard Package or Render"),
-    ]
+def render_step_banner_html(mode: str = "general") -> str:
+    if mode == "quran":
+        steps = [
+            ("01", "Select Surah", "All 114 Surahs & Ayah Range"),
+            ("02", "Reciter & Script", "Authentic Recitation & Subtitles"),
+            ("03", "Quality & Budget", "Resolution & Spending Cap"),
+            ("04", "Generate Reflection", "Single Upfront Authorization"),
+        ]
+    else:
+        steps = [
+            ("01", "Describe Your Film", "Plain-language creative intention"),
+            ("02", "Optional References", "Books, briefs, character or voice files"),
+            ("03", "Duration & Budget", "Any length, quality & hard cost cap"),
+            ("04", "Generate Film", "Autonomous end-to-end direction"),
+        ]
     cards = "".join(
         f'<div class="studio-step-item active"><div class="studio-step-num">{num}</div>'
         f'<div><div style="font-family:var(--font-display);font-weight:700;font-size:0.84rem;color:#f8fafc;">{title}</div>'
         f'<div style="font-size:0.73rem;color:#94a3b8;">{sub}</div></div></div>'
         for num, title, sub in steps
     )
-    return f'<div class="studio-step-bar">{cards}</div>'
+    return f'<div class="studio-step-bar" style="grid-template-columns:repeat(4,1fr);">{cards}</div>'
 
 
 def render_status_banner_html(
@@ -664,48 +640,14 @@ def render_dashboard_overview_html(
     gcs_ok: bool,
 ) -> str:
     completed_cnt = sum(1 for r in runs if r.state == "completed")
-    active_cnt = sum(1 for r in runs if r.state in ("generating", "planning", "rendering", "editing"))
+    unfinished = [r for r in runs if r.state in ("paused", "awaiting_review", "generating", "planning")]
     remaining_daily = max(0.0, max_daily - daily_spend)
-    spend_pct = min(100.0, (daily_spend / max_daily * 100.0) if max_daily > 0 else 0.0)
-    infra_label = "All Systems Operational" if (db_ok and gcs_ok) else "Check Settings"
-
-    kpis = f"""
-    <div class="studio-kpi-grid">
-      <div class="studio-kpi-card">
-        <div class="studio-kpi-label">{_svg_icon("film", "#f3d078", 14)} Completed Master Films</div>
-        <div class="studio-kpi-value">{completed_cnt}</div>
-        <div class="studio-kpi-sub">{len(runs)} total productions in MySQL ledger</div>
-      </div>
-      <div class="studio-kpi-card">
-        <div class="studio-kpi-label">{_svg_icon("cpu", "#38bdf8", 14)} Active Pipeline Jobs</div>
-        <div class="studio-kpi-value">{active_cnt}</div>
-        <div class="studio-kpi-sub">Deterministic checkpoint recovery armed</div>
-      </div>
-      <div class="studio-kpi-card">
-        <div class="studio-kpi-label">{_svg_icon("dollar", "#34d399", 14)} Daily Studio Budget</div>
-        <div class="studio-kpi-value">${remaining_daily:.2f} <span style="font-size:0.82rem;color:#94a3b8;font-weight:500;">avail</span></div>
-        <div style="width:100%;height:5px;background:rgba(255,255,255,0.08);border-radius:999px;margin-top:7px;overflow:hidden;">
-          <div style="width:{spend_pct:.1f}%;height:100%;background:linear-gradient(90deg,#10b981,#d4a853);"></div>
-        </div>
-        <div class="studio-kpi-sub">Spent today: ${daily_spend:.2f} / ${max_daily:.2f} · Cap: ${max_prod:.0f}/film</div>
-      </div>
-      <div class="studio-kpi-card">
-        <div class="studio-kpi-label">{_svg_icon("layers", "#f3d078", 14)} Reusable Asset Vault</div>
-        <div class="studio-kpi-value">{asset_count}</div>
-        <div class="studio-kpi-sub">SHA-256 deduplicated Veo 3.1 clips &amp; keyframes</div>
-      </div>
-      <div class="studio-kpi-card">
-        <div class="studio-kpi-label">{_svg_icon("shield", "#34d399", 14)} Studio Infrastructure</div>
-        <div class="studio-kpi-value" style="font-size:1.15rem;color:{'#34d399' if (db_ok and gcs_ok) else '#fbbf24'};">{infra_label}</div>
-        <div class="studio-kpi-sub">MySQL 8 · GCS Bucket · Vertex AI · Multi-Tenant RBAC</div>
-      </div>
-    </div>
-    """
 
     sorted_runs = sorted(
         runs,
         key=lambda r: (
-            0 if (r.state == "completed" and r.final_video_path and Path(r.final_video_path).exists()) else (1 if r.state == "completed" else 2),
+            0 if (r.state == "completed" and r.final_video_path and Path(r.final_video_path).exists()) else 1,
+            0 if r.production_mode == "general" else 1,
             -(r.total_duration_seconds or 0.0),
         ),
     )
@@ -713,38 +655,31 @@ def render_dashboard_overview_html(
     for r in sorted_runs[:8]:
         pill_cls = _state_pill_class(r.state)
         is_q = r.production_mode == "quran"
-        mode_badge = (
-            f'<span style="color:#f3d078;display:inline-flex;align-items:center;gap:5px;">{_svg_icon("crescent", "#f3d078", 13)} QURAN TADABBUR</span>'
-            if is_q
-            else f'<span style="color:#38bdf8;display:inline-flex;align-items:center;gap:5px;">{_svg_icon("film", "#38bdf8", 13)} GENERAL CINEMA</span>'
-        )
-        q_str = f"{r.quality_score * 100:.1f}%" if r.quality_score else "Pending QA"
+        mode_badge = "Sacred Quran" if is_q else "General Cinema"
+        prov = str(getattr(r, "media_provenance", "EXISTING_MEDIA_ASSEMBLY" if is_q else "OFFLINE_FIXTURE")).replace("_", " ")
         cost_val = r.actual_cost_usd if r.actual_cost_usd > 0 else r.estimated_cost_usd
-        dur_str = f"{r.total_duration_seconds:.1f}s" if r.total_duration_seconds else "Planned"
+        dur_str = f"{r.total_duration_seconds:.1f}s" if r.total_duration_seconds else "Storyboard Plan"
         has_vid = bool(r.final_video_path and Path(r.final_video_path).exists())
-        vid_badge = '<span style="color:#34d399;font-family:var(--font-mono);font-size:0.68rem;">● 1080p MP4 Ready</span>' if has_vid else '<span style="color:#94a3b8;font-family:var(--font-mono);font-size:0.68rem;">○ Storyboard Package</span>'
+        vid_badge = f'<span style="color:#34d399;font-size:0.72rem;">● Playable Master ({html.escape(prov)})</span>' if has_vid else f'<span style="color:#fbbf24;font-size:0.72rem;">◐ Ready to Continue ({html.escape(r.state.replace("_", " "))})</span>'
         cards_list.append(
             f'<div class="studio-shot-card">'
             f'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">'
-            f'<span style="font-size:0.71rem;font-weight:700;letter-spacing:0.04em;">{mode_badge}</span>'
+            f'<span style="font-size:0.72rem;font-weight:700;color:{"#f3d078" if is_q else "#38bdf8"};">{mode_badge}</span>'
             f'<span class="studio-status-pill {pill_cls}">{html.escape(r.state.replace("_", " "))}</span></div>'
-            f'<div style="font-family:var(--font-display);font-weight:700;font-size:0.96rem;color:#f8fafc;margin-top:8px;line-height:1.35;">{html.escape(r.title)}</div>'
+            f'<div style="font-family:var(--font-display);font-weight:700;font-size:0.95rem;color:#f8fafc;margin-top:8px;line-height:1.35;">{html.escape(r.title[:78])}</div>'
             f'<div style="margin-top:6px;">{vid_badge}</div>'
-            f'<div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:0.76rem;color:#94a3b8;margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);">'
-            f'<span>{_svg_icon("clock", "#94a3b8", 12)} {dur_str}</span>'
-            f'<span>QA: <strong style="color:#e2e8f0;">{q_str}</strong></span>'
+            f'<div style="display:flex;justify-content:space-between;font-size:0.76rem;color:#94a3b8;margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);">'
+            f'<span>{dur_str}</span>'
             f'<span>${cost_val:.2f}</span></div></div>'
         )
-    recent_grid = (
+    if not cards_list:
+        return ""
+    return (
         f'<div class="studio-card"><div class="studio-card-header">'
-        f'<div><span style="font-family:var(--font-mono);font-size:0.7rem;color:#d4a853;text-transform:uppercase;letter-spacing:0.06em;">Live Production Telemetry</span>'
-        f'<h3 class="studio-card-title">Recent Studio Productions</h3></div>'
-        f'<span class="studio-status-pill pill-completed">{completed_cnt} Master Films Ready</span></div>'
-        f'<div class="studio-shot-grid">{"".join(cards_list)}</div></div>'
-        if cards_list
-        else ""
+        f'<div><h3 class="studio-card-title">Recent Projects</h3>'
+        f'<div style="font-size:0.78rem;color:#94a3b8;margin-top:2px;">{completed_cnt} completed films · {len(unfinished)} unfinished projects · Daily budget available: ${remaining_daily:.2f}</div></div>'
+        f'</div><div class="studio-shot-grid">{"".join(cards_list)}</div></div>'
     )
-    return kpis + recent_grid
 
 
 def render_plan_preview_html(plan: dict[str, Any]) -> str:
@@ -861,17 +796,18 @@ def render_workspace_status_html(info: dict[str, Any]) -> str:
 
     state = str(info.get("state", "created")).lower()
     pill_cls = _state_pill_class(state)
+    is_q_ws = str(info.get("production_mode", "quran")) == "quran"
     stages_10 = [
-        ("created", "01. Understanding", "Intent & Ayah Scope"),
-        ("validating", "02. Researching", "Uthmani & Tafsir"),
-        ("interpreting", "03. Interpreting", "Zahir · Batin · Isharah"),
+        ("created", "01. Understanding", "Intent & Ayah Scope" if is_q_ws else "Intent & Audience"),
+        ("validating", "02. Researching", "Uthmani & Tafsir" if is_q_ws else "Source & World Canon"),
+        ("interpreting", "03. Interpreting", "Zahir · Batin · Isharah" if is_q_ws else "Conflict & Story Graph"),
         ("planning", "04. Directing", "Visual Identity"),
-        ("storyboarding", "05. Storyboarding", "Shot Camera Plan"),
-        ("generating", "06. Generating", "Veo 3.1 & Imagen"),
-        ("quality_review", "07. Inspecting", "Multimodal QA Critic"),
-        ("refining", "08. Refining", "Selective Retry Gate"),
-        ("rendering", "09. Editing", "FFmpeg · libass · LUFS"),
-        ("completed", "10. Delivering", "1080p Master & GCS"),
+        ("storyboarding", "05. Storyboarding", "180° Camera & Beats"),
+        ("generating", "06. Generating", "Conditioned Footage"),
+        ("quality_review", "07. Inspecting", "Temporal & Identity QA"),
+        ("refining", "08. Refining", "Self-Correction Loop"),
+        ("rendering", "09. Editing", "Timeline · J/L Cuts · LUFS"),
+        ("completed", "10. Delivering", "Master & Blind Review"),
     ]
     state_to_idx = {
         "created": 0,
@@ -955,11 +891,11 @@ def render_workspace_status_html(info: dict[str, Any]) -> str:
         <div class="studio-timeline-lane">{"".join(shot_clips_lane) if shot_clips_lane else '<div style="font-size:0.74rem;color:#64748b;padding:6px;">No shots scheduled</div>'}</div>
       </div>
       <div class="studio-timeline-row">
-        <div class="studio-timeline-label">03 · Subtitles &amp; Mix</div>
+        <div class="studio-timeline-label">03 · Sound &amp; Text</div>
         <div class="studio-timeline-lane">
           <div class="studio-timeline-clip" style="width:100%;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.4);color:#e2e8f0;flex-direction:row;justify-content:space-between;align-items:center;">
-            <span>Deterministic libass Subtitle Track (Uthmani Arabic · English · Bengali)</span>
-            <span style="font-family:var(--font-mono);font-size:0.66rem;color:#38bdf8;">Subordinate Natural Atmosphere (-16 LUFS Ducked)</span>
+            <span>{'Deterministic libass Subtitle Track (Uthmani Arabic · English · Bengali)' if str(info.get('production_mode', 'quran')) == 'quran' else 'Autonomous Multi-Stem Soundscape &amp; Colorist Grade Master'}</span>
+            <span style="font-family:var(--font-mono);font-size:0.66rem;color:#38bdf8;">{'Subordinate Natural Atmosphere (-16 LUFS Ducked)' if str(info.get('production_mode', 'quran')) == 'quran' else 'EBU R128 -16 LUFS Mastered'}</span>
           </div>
         </div>
       </div>
@@ -1028,7 +964,7 @@ def render_workspace_status_html(info: dict[str, Any]) -> str:
     </div>
     """
 def render_shot_inspector_html(info: dict[str, Any] | None, shot_idx: int | None = 1) -> tuple[str, str | None]:
-    """Returns (shot_inspector_card_html, shot_video_path_or_none) for the selected shot."""
+    """Returns (shot_inspector_card_html, shot_video_path_or_none) — mode-adaptive between General Cinema and Quran Mode."""
     if not info or not info.get("shots"):
         return "", None
     shots = info.get("shots", [])
@@ -1036,6 +972,42 @@ def render_shot_inspector_html(info: dict[str, Any] | None, shot_idx: int | None
     vpath = target.get("local_video_path")
     vid_out = vpath if (vpath and Path(vpath).exists()) else None
     s_pill = _state_pill_class(target.get("state", ""))
+    lock_badge = "🔒 LOCKED" if target.get("locked") else "🔓 UNLOCKED"
+
+    if str(info.get("production_mode", "quran")) == "general":
+        act_lbl = f"Act {target.get('act_index', 1)} · Ch {target.get('chapter_index', 1)} · Scene {target.get('scene_index', 1)}"
+        anchor = str(target.get("continuity_anchor_text") or "Persistent World Continuity Active")
+        perf = str(target.get("performance_direction") or "Naturalistic physical behavior & motivated camera blocking")
+        justif = str(target.get("visual_storytelling_justification") or target.get("full_prompt", ""))
+        card = f"""
+        <div class="studio-card" style="border-color:rgba(56,189,248,0.38);margin-top:6px;">
+          <div class="studio-card-header">
+            <div>
+              <span style="font-family:var(--font-mono);font-size:0.7rem;color:#38bdf8;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;">{_svg_icon("eye", "#38bdf8", 13)} Active Shot · World Continuity &amp; Direction Inspector</span>
+              <h4 class="studio-card-title" style="margin-top:2px;">Shot {target['shot_index']} · {html.escape(act_lbl)} ({float(target.get('expected_duration_seconds') or 8.0):.1f}s · {html.escape(str(target.get('importance_tier', 'standard')).upper())})</h4>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span class="studio-status-pill pill-review">{lock_badge}</span>
+              <span class="studio-status-pill {s_pill}">{html.escape(str(target.get('state', '')))}</span>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;font-size:0.8rem;">
+            <div class="studio-shot-card">
+              <div style="font-family:var(--font-mono);font-size:0.68rem;color:#38bdf8;text-transform:uppercase;font-weight:700;">01 · Persistent World Continuity Lock</div>
+              <div style="color:#e2e8f0;margin-top:4px;line-height:1.45;">{html.escape(anchor[:280])}</div>
+            </div>
+            <div class="studio-shot-card">
+              <div style="font-family:var(--font-mono);font-size:0.68rem;color:#f3d078;text-transform:uppercase;font-weight:700;">02 · Performance &amp; Blocking Direction</div>
+              <div style="color:#e2e8f0;margin-top:4px;line-height:1.45;">{html.escape(perf[:260])}</div>
+            </div>
+            <div class="studio-shot-card">
+              <div style="font-family:var(--font-mono);font-size:0.68rem;color:#34d399;text-transform:uppercase;font-weight:700;">03 · Visual Storytelling Justification</div>
+              <div style="color:#e2e8f0;margin-top:4px;line-height:1.45;">{html.escape(justif[:260])}</div>
+            </div>
+          </div>
+        </div>
+        """
+        return card, vid_out
     ay_lbl = f"Ayah {target['ayah_range']}" if target.get("ayah_range") else "Cinematic Scene"
     concepts = ", ".join(target.get("spiritual_concepts") or []) or "Contemplative Visual Metaphor"
     refs = " · ".join(target.get("spiritual_source_references") or []) or "Verified Quran & Classical Tafsir"
@@ -1327,6 +1299,142 @@ def load_asset_galleries(
     )
     default_vid = vid_choices[0][1] if vid_choices else None
     return cards_html, img_gallery, vid_choices, default_vid, audio_choices
+
+
+def get_universe_selector_choices(settings: Settings | None = None) -> list[tuple[str, str]]:
+    """Returns persistent cinematic universes from MySQL for continuing stories and series."""
+    from ayah.persistence.repositories import WorldAndLearningRepository
+
+    cfg = settings or get_settings()
+    out: list[tuple[str, str]] = [("✨ Create New Persistent Cinematic Universe Automatically", "")]
+    try:
+        with session_scope(cfg) as session:
+            for u in WorldAndLearningRepository(session).list_universes(limit=40):
+                out.append((f"🌌 {u.name} · [{u.episode_count} Ep · {u.slug}]", u.slug))
+    except Exception:
+        pass
+    return out
+
+
+def render_world_and_reasoning_html(info: dict[str, Any] | None) -> str:
+    """Renders Persistent World Model, Story Graph Causality, Media Provenance, Blind Review & Version History."""
+    if not info or not info.get("production_id"):
+        return ""
+    ver = int(info.get("current_version") or 1)
+    prov = str(info.get("media_provenance") or "OFFLINE_FIXTURE")
+    cr = info.get("creative_reasoning") or {}
+    sel = cr.get("selected_treatment") or {}
+    cands = cr.get("candidates") or []
+    ents = info.get("world_entities") or []
+    sg = info.get("story_graph") or []
+    acts = info.get("acts") or []
+    versions = info.get("versions") or []
+    cfr = info.get("complete_film_review") or {}
+
+    if not (sel or ents or versions or cfr or sg):
+        return ""
+
+    cand_chips = "".join(
+        f'<span class="studio-status-pill {"pill-completed" if c.get("treatment_id") == sel.get("treatment_id") else "pill-generating"}" style="margin-right:6px;">'
+        f'{html.escape(str(c.get("title", ""))[:30])}: {float(c.get("composite_score", 0)):.3f}</span>'
+        for c in cands[:3]
+    )
+    ent_cards = "".join(
+        f'<div class="studio-shot-card">'
+        f'<div style="font-size:0.7rem;color:#38bdf8;text-transform:uppercase;font-weight:700;">{html.escape(str(e.get("entity_type", "")))}</div>'
+        f'<div style="font-family:var(--font-display);font-weight:700;color:#f8fafc;margin-top:3px;">{html.escape(str(e.get("canonical_name", "")))}</div>'
+        f'<div style="font-size:0.74rem;color:#94a3b8;margin-top:4px;line-height:1.4;">{html.escape(str(e.get("identity_signature", ""))[:140])}</div></div>'
+        for e in ents[:6]
+    )
+    sg_contras = [c for n in sg for c in (n.get("contradictions") or [])]
+    sg_banner = (
+        f'<div style="margin-top:8px;font-size:0.78rem;color:{"#34d399" if not sg_contras else "#fbbf24"};">'
+        f'<strong>Story Graph Causality:</strong> {len(sg)} causal beats · '
+        f'{"0 contradictions" if not sg_contras else f"{len(sg_contras)} contradiction(s)"}</div>'
+        if sg else ""
+    )
+    blind = (cfr.get("blind_evaluation") or {}) if cfr else {}
+    blind_html = (
+        f'<div style="margin-top:8px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.3);border-radius:10px;padding:9px 13px;font-size:0.79rem;color:#e2e8f0;">'
+        f'<strong style="color:#38bdf8;">Blind Interpretation ({html.escape(str(blind.get("evaluator_mode", "")))}):</strong> '
+        f'{html.escape(str(blind.get("observed_events_summary", "")))}</div>'
+        if blind and blind.get("observed_events_summary") else ""
+    )
+    ver_badges = " → ".join(f"v{v['version_number']} ({html.escape(str(v.get('instruction', ''))[:28])})" for v in versions[-5:])
+    cfr_html = (
+        f'<div style="margin-top:10px;background:rgba(16,185,129,0.09);border:1px solid rgba(16,185,129,0.35);border-radius:11px;padding:10px 14px;font-size:0.81rem;color:#e2e8f0;">'
+        f'<strong style="color:#34d399;">Whole-Film Review ({float(cfr.get("overall_experience_score") or 0.0) * 100.0:.1f}% · {html.escape(prov)}):</strong> '
+        f'{html.escape(str(cfr.get("summary", "")))}</div>'
+        if cfr else ""
+    )
+    acts_str = " · ".join(f"{a['title']} ({a['planned_duration_seconds']:.0f}s)" for a in acts[:5])
+
+    return f"""
+    <div class="studio-card" style="border-color:rgba(56,189,248,0.35);">
+      <div class="studio-card-header">
+        <div>
+          <span style="font-size:0.72rem;color:#38bdf8;font-weight:700;text-transform:uppercase;">World, Story Graph &amp; Version Inspector · v{ver} · {html.escape(prov)}</span>
+          <h3 class="studio-card-title">Characters, World Continuity &amp; Creative Direction</h3>
+        </div>
+        <div>{cand_chips}</div>
+      </div>
+      {f'<div style="font-size:0.83rem;color:#cbd5e1;margin-bottom:8px;"><strong>Selected Treatment ({html.escape(str(sel.get("title", "")))}):</strong> {html.escape(str(sel.get("creative_angle", "")))}</div>' if sel else ''}
+      {f'<div style="font-size:0.76rem;color:#f3d078;margin-bottom:6px;">Acts: {html.escape(acts_str)}</div>' if acts_str else ''}
+      {sg_banner}
+      {f'<div class="studio-shot-grid">{ent_cards}</div>' if ent_cards else ''}
+      {blind_html}
+      {cfr_html}
+      {f'<div style="margin-top:9px;font-size:0.74rem;color:#94a3b8;">Version History: {ver_badges}</div>' if ver_badges else ''}
+    </div>
+    """
+
+
+def get_unfinished_production_choices(settings: Settings | None = None) -> list[tuple[str, str]]:
+    """Returns unfinished (paused / awaiting_review) productions for one-click continuation on HOME."""
+    cfg = settings or get_settings()
+    out: list[tuple[str, str]] = []
+    try:
+        with session_scope(cfg) as session:
+            for r in ProductionRepository(session).list_productions(limit=40):
+                if r.state in ("paused", "awaiting_review", "planning", "generating"):
+                    dur_s = f"{r.total_duration_seconds:.0f}s" if r.total_duration_seconds else "Plan"
+                    out.append((f"{r.title[:65]} · [{r.state.replace('_', ' ').title()} · {dur_s}]", r.id))
+    except Exception:
+        pass
+    return out
+
+
+def render_library_worlds_html(settings: Settings | None = None) -> str:
+    """Renders Persistent Characters, Vehicles/Objects, Locations & Universes for the LIBRARY view."""
+    from ayah.persistence.repositories import WorldAndLearningRepository
+
+    cfg = settings or get_settings()
+    cards: list[str] = []
+    try:
+        with session_scope(cfg) as session:
+            wrepo = WorldAndLearningRepository(session)
+            for vi in wrepo.list_visual_identity_records(limit=24):
+                sig_tag = "Perceptual Ref Verified" if vi.perceptual_signature_json else "Identity Spec Active"
+                cards.append(
+                    f'<div class="studio-shot-card">'
+                    f'<div style="display:flex;justify-content:space-between;align-items:center;">'
+                    f'<span style="font-size:0.71rem;font-weight:700;color:#38bdf8;text-transform:uppercase;">{html.escape(vi.category)}</span>'
+                    f'<span class="studio-status-pill pill-completed">{sig_tag}</span></div>'
+                    f'<div style="font-family:var(--font-display);font-weight:700;color:#f8fafc;margin-top:6px;font-size:0.92rem;">{html.escape(vi.canonical_name)}</div>'
+                    f'<div style="font-size:0.76rem;color:#cbd5e1;margin-top:4px;line-height:1.4;">{html.escape(vi.physical_geometry_spec[:120])}</div>'
+                    f'<div style="font-size:0.72rem;color:#94a3b8;margin-top:4px;">{html.escape(vi.surface_and_wardrobe_spec[:100])}</div></div>'
+                )
+    except Exception:
+        pass
+    if not cards:
+        return ""
+    return (
+        f'<div class="studio-card"><div class="studio-card-header">'
+        f'<div><h3 class="studio-card-title">Persistent Characters, Vehicles &amp; World Locations ({len(cards)})</h3></div></div>'
+        f'<div class="studio-shot-grid">{"".join(cards[:12])}</div></div>'
+    )
+
+
 
 
 

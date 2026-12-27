@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.env
+.env.*
+!.env.example
+.uaci_backups/
+.uaci_isolated_runtime/
+data/
+assets/
+productions/
+logs/
+tmp/

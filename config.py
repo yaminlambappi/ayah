@@ -13,8 +13,9 @@ from urllib.parse import quote_plus
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_ENV_PATH = WORKSPACE_ROOT / ".env"
+PACKAGE_DIR = Path(__file__).resolve().parent
+WORKSPACE_ROOT = PACKAGE_DIR if (PACKAGE_DIR / "pyproject.toml").exists() else PACKAGE_DIR.parent
+DEFAULT_ENV_PATH = (PACKAGE_DIR / ".env") if (PACKAGE_DIR / ".env").exists() else (WORKSPACE_ROOT / ".env")
 
 SECRET_FIELD_PATTERNS = (
     "password",
@@ -150,9 +151,19 @@ class Settings(BaseSettings):
     ENABLE_CONTINUITY_CHECK: bool = True
     ENABLE_CHECKPOINTS: bool = True
     AUTO_RESUME: bool = True
+    LIVE_GENERATION_AUTHORIZED: bool = False
+    ENABLE_BACKGROUND_AUTONOMOUS_WORKER: bool = True
+    MAX_RENDER_MEMORY_CHUNK_SEGMENTS: int = 16
+    VOICE_SYNTHESIS_MODEL: str = ""
+    SPEECH_MODEL: str = "gemini-2.5-flash-tts"
+    SPEECH_LOCATION: str = "global"
+    ENABLE_NATIVE_VIDEO_AUDIO: bool = True
+    SEMANTIC_VISUAL_EMBEDDING_MODEL: str = "multimodalembedding@001"
+    SEMANTIC_VISUAL_EMBEDDING_LOCATION: str = "us-central1"
+    DEFAULT_VOICE_PROFILES: str = "Charon,Aoede,Fenrir,Kore"
 
-    QUALITY_THRESHOLD: float = 0.90
-    MAX_SHOT_RETRIES: int = 3
+    QUALITY_THRESHOLD: float = 0.82
+    MAX_SHOT_RETRIES: int = 2
     ENABLE_VISUAL_REVIEW: bool = True
     ENABLE_TECHNICAL_REVIEW: bool = True
     ENABLE_RELIGIOUS_REVIEW: bool = True
@@ -164,6 +175,8 @@ class Settings(BaseSettings):
     BUDGET_MODE: str = "adaptive"
     MAX_PRODUCTION_COST_USD: float = 25.0
     MAX_DAILY_COST_USD: float = 50.0
+    MAX_CUMULATIVE_SESSION_COST_USD: float = 25.0
+    CUMULATIVE_SPEND_SINCE_UTC: str = ""
     STOP_ON_BUDGET_LIMIT: bool = True
     GENERATION_RETRY_RESERVE_PERCENT: float = 20.0
     REQUIRE_COST_ESTIMATE: bool = True
